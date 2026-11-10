@@ -67,6 +67,8 @@ class Category extends Model
     {
         return [
             'sort_order' => 'integer',
+            'deleted_from_parent_id' => 'integer',
+            'delete_snapshot_captured' => 'boolean',
             'is_active' => 'boolean',
             'is_featured' => 'boolean',
         ];
@@ -78,6 +80,14 @@ class Category extends Model
     public function parent(): BelongsTo
     {
         return $this->belongsTo(self::class, 'parent_id');
+    }
+
+    /**
+     * @return BelongsTo<Category, $this>
+     */
+    public function deletedFromParent(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'deleted_from_parent_id')->withTrashed();
     }
 
     /**

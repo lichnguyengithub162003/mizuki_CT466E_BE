@@ -50,6 +50,45 @@ test('root and direct child pages retain sibling pagination and deep paths', fun
         ->assertJsonPath('data.0.ancestors.1.id', $child->id);
 });
 
+test('category detail always serializes authoritative ancestors and depth at every level', function (): void {
+    $root = listingCategory('Detail Root');
+    $child = listingCategory('Detail Child', $root);
+    $grandchild = listingCategory('Detail Grandchild', $child, 4, false);
+    $grandchild->forceFill(['is_featured' => true])->save();
+
+    $this->getJson("/api/v1/admin/categories/{$root->id}")
+        ->assertOk()
+        ->assertJsonPath('data.id', $root->id)
+        ->assertJsonPath('data.parent_id', null)
+        ->assertJsonPath('data.parent', null)
+        ->assertJsonPath('data.ancestors', [])
+        ->assertJsonPath('data.depth', 0)
+        ->assertJsonPath('data.children_count', 1)
+        ->assertJsonPath('data.product_count', 0)
+        ->assertJsonPath('data.status', 'published')
+        ->assertJsonPath('data.is_featured', false);
+
+    $this->getJson("/api/v1/admin/categories/{$child->id}")
+        ->assertOk()
+        ->assertJsonPath('data.parent.id', $root->id)
+        ->assertJsonPath('data.ancestors.0.id', $root->id)
+        ->assertJsonPath('data.ancestors.0.name', $root->name)
+        ->assertJsonPath('data.depth', 1)
+        ->assertJsonPath('data.children_count', 1);
+
+    $this->getJson("/api/v1/admin/categories/{$grandchild->id}")
+        ->assertOk()
+        ->assertJsonPath('data.parent.id', $child->id)
+        ->assertJsonPath('data.ancestors.0.id', $root->id)
+        ->assertJsonPath('data.ancestors.1.id', $child->id)
+        ->assertJsonPath('data.depth', 2)
+        ->assertJsonPath('data.children_count', 0)
+        ->assertJsonPath('data.product_count', 0)
+        ->assertJsonPath('data.sort_order', 4)
+        ->assertJsonPath('data.status', 'hidden')
+        ->assertJsonPath('data.is_featured', true);
+});
+
 test('slug search is global by default and filters compose with sorting', function (): void {
     $root = listingCategory('Root Gamma');
     $inactive = listingCategory('Hidden Child', $root, 2, false);
@@ -99,7 +138,7 @@ test('allowed sort keys and directions are applied with stable id ties', functio
     }
 });
 
-test('existing category mutation and cycle rules remain intact without deletion', function (): void {
+test('existing category mutation and cycle rules remain intact with authorized deletion', function (): void {
     $root = listingCategory('Cycle Root');
     $child = listingCategory('Cycle Child', $root);
     $this->patchJson("/api/v1/admin/categories/{$root->id}", ['parent_id' => $child->id])->assertUnprocessable();
@@ -110,12 +149,26 @@ test('existing category mutation and cycle rules remain intact without deletion'
     $this->postJson('/api/v1/admin/categories', [
         'name' => 'Bad Token', 'slug' => 'bad-token', 'image_upload_token' => 'invalid',
     ])->assertUnprocessable();
-    $this->deleteJson("/api/v1/admin/categories/{$root->id}")->assertStatus(405);
+    $this->deleteJson("/api/v1/admin/categories/{$root->id}")
+        ->assertOk()
+        ->assertJsonPath('success', true)
+        ->assertJsonPath('data.id', $root->id);
+
+    expect(Category::withTrashed()->findOrFail($root->id)->trashed())->toBeTrue()
+        ->and($child->fresh()->parent_id)->toBeNull();
+
+    $listedIds = array_column($this->getJson('/api/v1/admin/categories?mode=root')
+        ->assertOk()->json('data'), 'id');
+    expect($listedIds)->not->toContain($root->id)
+        ->and($listedIds)->toContain($child->id);
 });
 
 test('category listing is available to branch managers and other staff', function (): void {
+    $category = listingCategory('Readable Detail');
     actingAsPortalUser($this, User::factory()->create(['role' => UserRole::BranchManager]));
     $this->getJson('/api/v1/admin/categories?mode=root')->assertOk();
+    $this->getJson("/api/v1/admin/categories/{$category->id}")->assertOk()->assertJsonPath('data.depth', 0);
     actingAsPortalUser($this, User::factory()->create(['role' => UserRole::Cashier]));
     $this->getJson('/api/v1/admin/categories?mode=root')->assertOk();
+    $this->getJson("/api/v1/admin/categories/{$category->id}")->assertOk()->assertJsonPath('data.ancestors', []);
 });

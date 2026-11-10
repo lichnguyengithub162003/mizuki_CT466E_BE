@@ -11,6 +11,7 @@ use App\Models\Review;
 use App\Models\User;
 use App\Repositories\AdminPortalRepository;
 use App\Services\BaseService;
+use App\Services\CategoryHierarchyLock;
 use App\Services\Media\MediaKeyGenerator;
 use App\Services\Media\MediaUrlResolver;
 use Closure;
@@ -19,7 +20,6 @@ use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
-use RuntimeException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Throwable;
 
@@ -30,6 +30,7 @@ class AdminPortalService extends BaseService
         private readonly AdminMediaService $media,
         private readonly MediaKeyGenerator $mediaKeys,
         private readonly MediaUrlResolver $mediaUrls,
+        private readonly CategoryHierarchyLock $categoryHierarchyLock,
     ) {}
 
     /** @param array<string, mixed> $filters @return array<string, mixed> */
@@ -65,7 +66,7 @@ class AdminPortalService extends BaseService
     {
         $this->validateProductVariants($data);
 
-        return $this->saveProductWithMedia($actor, null, $data);
+        return $this->withCategoryHierarchyLock(fn (): Product => $this->saveProductWithMedia($actor, null, $data));
     }
 
     /** @param array<string, mixed> $data */
@@ -77,6 +78,10 @@ class AdminPortalService extends BaseService
         }
         $this->validateProductVariants($data, $product);
 
+        if (array_key_exists('category_id', $data)) {
+            return $this->withCategoryHierarchyLock(fn (): Product => $this->saveProductWithMedia($actor, $product, $data));
+        }
+
         return $this->saveProductWithMedia($actor, $product, $data);
     }
 
@@ -84,6 +89,18 @@ class AdminPortalService extends BaseService
     public function categories(array $filters): LengthAwarePaginator
     {
         return $this->repository->categories($filters);
+    }
+
+    /** @param array<string, mixed> $filters */
+    public function trashedCategories(array $filters): LengthAwarePaginator
+    {
+        $query = Category::onlyTrashed()->with('deletedFromParent:id,name,slug,deleted_at');
+        if (filled($filters['search'] ?? null)) {
+            $term = '%'.trim((string) $filters['search']).'%';
+            $query->where(fn ($query) => $query->where('name', 'like', $term)->orWhere('slug', 'like', $term));
+        }
+
+        return $query->orderByDesc('deleted_at')->orderByDesc('id')->paginate((int) ($filters['per_page'] ?? 100));
     }
 
     public function category(int $id): ?Category
@@ -128,6 +145,69 @@ class AdminPortalService extends BaseService
 
             return $this->saveCategoryWithMedia($actor, $category, $data);
         });
+    }
+
+    /**
+     * Soft-delete a Category after promoting its direct children.
+     *
+     * @return bool|null True when deleted, false when a direct Product blocks deletion, null when missing.
+     */
+    public function deleteCategory(int $id): ?bool
+    {
+        return $this->withCategoryHierarchyLock(fn (): ?bool => DB::transaction(function () use ($id): ?bool {
+            $category = Category::query()->lockForUpdate()->find($id);
+            if ($category === null) {
+                return null;
+            }
+
+            if (Product::query()->where('category_id', $id)->lockForUpdate()->first(['id']) !== null) {
+                return false;
+            }
+
+            $category->forceFill([
+                'deleted_from_parent_id' => $category->parent_id,
+                'delete_snapshot_captured' => true,
+            ])->save();
+
+            $children = Category::query()->where('parent_id', $id)->orderBy('id')->lockForUpdate()->get();
+            foreach ($children as $child) {
+                $child->parent_id = $category->parent_id;
+                $child->save();
+            }
+
+            $category->delete();
+
+            return true;
+        }));
+    }
+
+    public function restoreCategory(int $id): ?Category
+    {
+        return $this->withCategoryHierarchyLock(fn (): ?Category => DB::transaction(function () use ($id): ?Category {
+            $category = Category::onlyTrashed()->lockForUpdate()->find($id);
+            if ($category === null) {
+                return null;
+            }
+            if (! $category->delete_snapshot_captured) {
+                throw new ConflictHttpException('Danh mục thiếu thông tin cha lúc xóa. Cần chọn vị trí khôi phục trong quy trình riêng.');
+            }
+
+            $parentId = $category->deleted_from_parent_id;
+            if ($parentId !== null && Category::query()->lockForUpdate()->find($parentId, ['id']) === null) {
+                throw new ConflictHttpException('Danh mục cha ban đầu không còn khả dụng để khôi phục.');
+            }
+
+            try {
+                $this->assertCategoryHierarchyWithinThreeLevels($category, ['parent_id' => $parentId], false);
+            } catch (ValidationException $exception) {
+                throw new ConflictHttpException('Không thể khôi phục danh mục vì quan hệ cây không hợp lệ hoặc vượt quá 3 cấp.', $exception);
+            }
+
+            $category->parent_id = $parentId;
+            $category->restore();
+
+            return $this->repository->category($id) ?? $category->refresh();
+        }));
     }
 
     /** @param array<string, mixed> $filters */
@@ -292,6 +372,11 @@ class AdminPortalService extends BaseService
 
         return $this->mediaMutation(
             function (array &$promotions) use ($actor, $product, $data, $images): Product {
+                if (array_key_exists('category_id', $data)
+                    && Category::query()->whereKey($data['category_id'])->lockForUpdate()->first(['id']) === null) {
+                    throw ValidationException::withMessages(['category_id' => ['Danh mục không tồn tại hoặc đã bị xóa.']]);
+                }
+
                 $baseData = $data;
                 unset($baseData['images']);
                 $saved = $this->repository->saveProduct($product, $baseData);
@@ -523,7 +608,7 @@ class AdminPortalService extends BaseService
     }
 
     /** @param array<string, mixed> $data */
-    private function assertCategoryHierarchyWithinThreeLevels(?Category $category, array $data): void
+    private function assertCategoryHierarchyWithinThreeLevels(?Category $category, array $data, bool $includeTrashedChildren = true): void
     {
         $parentId = array_key_exists('parent_id', $data) ? $data['parent_id'] : $category?->parent_id;
         $parentDepth = 0;
@@ -547,7 +632,8 @@ class AdminPortalService extends BaseService
             $frontier = [$category->id];
             $visited = [$category->id => true];
             while ($frontier !== [] && $parentDepth + $subtreeHeight <= 3) {
-                $children = Category::withTrashed()->whereIn('parent_id', $frontier)->get(['id']);
+                $children = ($includeTrashedChildren ? Category::withTrashed() : Category::query())
+                    ->whereIn('parent_id', $frontier)->get(['id']);
                 $frontier = [];
                 foreach ($children as $child) {
                     if (isset($visited[$child->id])) {
@@ -570,26 +656,7 @@ class AdminPortalService extends BaseService
     /** @template T @param Closure(): T $callback @return T */
     private function withCategoryHierarchyLock(Closure $callback): mixed
     {
-        $connection = DB::connection();
-        $driver = $connection->getDriverName();
-        if ($driver === 'sqlite' && app()->environment('testing')) {
-            return $callback();
-        }
-        if (! in_array($driver, ['mysql', 'mariadb'], true)) {
-            throw new RuntimeException('Category hierarchy locking is unsupported for this database driver.');
-        }
-
-        $lockName = 'category-hierarchy-'.sha1($connection->getDatabaseName());
-        $acquired = $connection->selectOne('SELECT GET_LOCK(?, 10) AS acquired', [$lockName], false);
-        if ((int) ($acquired->acquired ?? 0) !== 1) {
-            throw new ConflictHttpException('Không thể khóa cây danh mục để cập nhật. Vui lòng thử lại.');
-        }
-
-        try {
-            return $callback();
-        } finally {
-            $connection->selectOne('SELECT RELEASE_LOCK(?) AS released', [$lockName], false);
-        }
+        return $this->categoryHierarchyLock->run($callback);
     }
 
     /** @param array<string, mixed> $data */

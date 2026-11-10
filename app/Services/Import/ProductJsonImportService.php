@@ -4,6 +4,7 @@ namespace App\Services\Import;
 
 use App\Models\Product;
 use App\Repositories\Import\ProductImportRepository;
+use App\Services\CategoryHierarchyLock;
 use App\Support\Import\ProductHtmlSanitizer;
 use App\Support\Import\ProductImportResult;
 use App\Support\Import\ProductJsonMapper;
@@ -20,6 +21,7 @@ class ProductJsonImportService
         private readonly ProductJsonMapper $mapper,
         private readonly ProductHtmlSanitizer $htmlSanitizer,
         private readonly ProductImageImportService $imageImporter,
+        private readonly CategoryHierarchyLock $categoryHierarchyLock,
     ) {}
 
     public function analyzeFile(string $path, int $offset = 0, ?int $limit = null): ProductImportResult
@@ -504,8 +506,10 @@ class ProductJsonImportService
         }
         unset($record);
 
-        $persistence = $this->repository->transaction(
-            fn (): array => $this->repository->persistBatch($records),
+        $persistence = $this->categoryHierarchyLock->run(
+            fn (): array => $this->repository->transaction(
+                fn (): array => $this->repository->persistBatch($records),
+            ),
         );
         $data['planned_records'] = $records;
         $data['default_weight'] = $defaultWeight;

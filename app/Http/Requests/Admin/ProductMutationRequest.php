@@ -19,7 +19,7 @@ class ProductMutationRequest extends FormRequest
         $productId = $this->route('product');
 
         return [
-            'category_id' => [$creating ? 'required' : 'sometimes', 'integer', 'exists:categories,id'],
+            'category_id' => [$creating ? 'required' : 'sometimes', 'integer', Rule::exists('categories', 'id')->whereNull('deleted_at')],
             'brand_id' => [$creating ? 'required' : 'sometimes', 'integer', 'exists:brands,id'],
             'name' => [$creating ? 'required' : 'sometimes', 'string', 'max:255'],
             'slug' => [$creating ? 'required' : 'sometimes', 'string', 'max:255', Rule::unique('products', 'slug')->ignore($productId)],

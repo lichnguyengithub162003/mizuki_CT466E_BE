@@ -197,11 +197,15 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::delete('media/uploads/{uploadToken}', [AdminMediaController::class, 'destroy'])
             ->middleware('role:branch_manager,super_admin')
             ->name('media.uploads.destroy');
+        Route::get('categories/trash', [AdminCategoryController::class, 'trash'])
+            ->middleware('role:super_admin')->name('categories.trash');
+        Route::post('categories/{id}/restore', [AdminCategoryController::class, 'restore'])
+            ->whereNumber('id')->middleware('role:super_admin')->name('categories.restore');
         Route::apiResource('categories', AdminCategoryController::class)
             ->only(['index', 'show'])
             ->middleware('role:cashier,sales_staff,technician,branch_manager,super_admin');
         Route::apiResource('categories', AdminCategoryController::class)
-            ->only(['store', 'update'])
+            ->only(['store', 'update', 'destroy'])
             ->middleware('role:super_admin');
         Route::middleware('role:branch_manager,super_admin')->group(function (): void {
             Route::get('dashboard', AdminDashboardController::class)->name('dashboard');

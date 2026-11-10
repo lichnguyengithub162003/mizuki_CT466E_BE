@@ -1,18 +1,24 @@
 <?php
 
+use App\Enums\UserRole;
 use App\Models\BranchInventory;
 use App\Models\Brand;
 use App\Models\Category;
 use App\Models\Product;
 use App\Models\ProductImage;
 use App\Models\ProductVariant;
+use App\Models\User;
 use App\Repositories\Import\ProductImportRepository;
 use App\Services\Import\ProductJsonImportService;
+use App\Support\Import\ProductImportResult;
 use App\Support\Import\ProductJsonMapper;
 use Illuminate\Console\Command;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Storage;
+
+require_once __DIR__.'/../../Support/PortalStaffSession.php';
 
 uses(RefreshDatabase::class);
 
@@ -698,7 +704,7 @@ test('write offset and limit persist only the selected product window', function
         ->and(ProductVariant::query()->pluck('sku')->all())->toBe(['HS-1002']);
 });
 
-test('soft-deleted deterministic entities are restored with stable IDs', function (): void {
+test('legacy deleted Categories block import without changing their metadata or other entities', function (): void {
     $json = json_encode([productJsonImportRecord()], JSON_THROW_ON_ERROR);
     $service = app(ProductJsonImportService::class);
     $service->importJson($json, 0, 1, 500);
@@ -706,7 +712,6 @@ test('soft-deleted deterministic entities are restored with stable IDs', functio
     $categories = Category::query()->orderByDesc('id')->get();
     $product = Product::query()->firstOrFail();
     $variant = ProductVariant::query()->firstOrFail();
-    $ids = [$brand->id, $product->id, $variant->id];
     $variant->delete();
     $product->delete();
 
@@ -715,17 +720,315 @@ test('soft-deleted deterministic entities are restored with stable IDs', functio
     }
 
     $brand->delete();
-    $result = $service->importJson($json, 0, 1, 500)->toArray();
+    $deleted = $categories->last();
+    $before = $categories->mapWithKeys(fn (Category $category): array => [
+        $category->id => Category::withTrashed()->findOrFail($category->id)->getAttributes(),
+    ])->all();
+    expect($categories->every(fn (Category $category): bool => ! Category::withTrashed()->findOrFail($category->id)->delete_snapshot_captured))->toBeTrue();
 
-    expect($result['write_counters']['brands']['restored'])->toBe(1)
-        ->and($result['write_counters']['categories']['restored'])->toBe(2)
+    expect(fn () => $service->importJson($json, 0, 1, 500))
+        ->toThrow(RuntimeException::class, "Import Category conflict: Category ID {$deleted->id} (slug: {$deleted->slug}) is deleted.");
+
+    expect($categories->mapWithKeys(fn (Category $category): array => [
+        $category->id => Category::withTrashed()->findOrFail($category->id)->getAttributes(),
+    ])->all())->toBe($before)
+        ->and(Category::query()->withTrashed()->count())->toBe(2)
+        ->and(Category::query()->count())->toBe(0)
+        ->and(Brand::withTrashed()->findOrFail($brand->id)->trashed())->toBeTrue()
+        ->and(Product::withTrashed()->findOrFail($product->id)->trashed())->toBeTrue()
+        ->and(ProductVariant::withTrashed()->findOrFail($variant->id)->trashed())->toBeTrue();
+});
+
+test('an imported Product committed first prevents Category deletion', function (): void {
+    $json = json_encode([productJsonImportRecord()], JSON_THROW_ON_ERROR);
+    app(ProductJsonImportService::class)->importJson($json, 0, 1, 500);
+    $product = Product::query()->sole();
+    $category = Category::query()->findOrFail($product->category_id);
+    actingAsPortalUser($this, User::factory()->create(['role' => UserRole::SuperAdmin]));
+
+    $this->deleteJson("/api/v1/admin/categories/{$category->id}")
+        ->assertStatus(409)->assertJsonPath('success', false);
+
+    expect($product->fresh()->category_id)->toBe($category->id)
+        ->and($category->fresh()->deleted_at)->toBeNull();
+});
+
+test('Admin-deleted Category blocks import until explicit restore then retry succeeds', function (): void {
+    $json = json_encode([productJsonImportRecord()], JSON_THROW_ON_ERROR);
+    $service = app(ProductJsonImportService::class);
+    $service->importJson($json, 0, 1, 500);
+    $product = Product::query()->sole();
+    $category = Category::query()->findOrFail($product->category_id);
+    $category->update([
+        'name' => 'Curated Category Name',
+        'status' => Category::STATUS_HIDDEN,
+        'is_featured' => true,
+        'image_url' => 'public/categories/curated.jpg',
+    ]);
+    $analysis = $service->analyzeJson($json);
+    $product->delete();
+    actingAsPortalUser($this, User::factory()->create(['role' => UserRole::SuperAdmin]));
+    $this->deleteJson("/api/v1/admin/categories/{$category->id}")->assertOk();
+    $before = Category::withTrashed()->findOrFail($category->id)->getAttributes();
+    expect(Category::withTrashed()->findOrFail($category->id)->delete_snapshot_captured)->toBeTrue();
+
+    expect(fn () => $service->persistAnalysis($analysis, 500))
+        ->toThrow(RuntimeException::class, "Import Category conflict: Category ID {$category->id} (slug: {$category->slug}) is deleted.");
+
+    expect(Category::withTrashed()->findOrFail($category->id)->getAttributes())->toBe($before)
+        ->and(Product::withTrashed()->findOrFail($product->id)->trashed())->toBeTrue()
+        ->and(Category::query()->withTrashed()->count())->toBe(2)
+        ->and(Product::query()->withTrashed()->count())->toBe(1);
+
+    $this->postJson("/api/v1/admin/categories/{$category->id}/restore")->assertOk();
+    $result = $service->persistAnalysis($analysis, 500)->toArray();
+
+    expect($result['write_counters']['categories']['restored'])->toBe(0)
         ->and($result['write_counters']['products']['restored'])->toBe(1)
-        ->and($result['write_counters']['variants']['restored'])->toBe(1)
-        ->and([
-            Brand::query()->value('id'),
-            Product::query()->value('id'),
-            ProductVariant::query()->value('id'),
-        ])->toBe($ids);
+        ->and(Category::query()->whereKey($category->id)->exists())->toBeTrue()
+        ->and(Category::query()->findOrFail($category->id)->trashed())->toBeFalse()
+        ->and(Product::query()->findOrFail($product->id)->category_id)->toBe($category->id)
+        ->and(Product::query()->count())->toBe(1);
+});
+
+test('a deleted Category rolls back its batch without changing a previously committed batch', function (): void {
+    $service = app(ProductJsonImportService::class);
+    $committedJson = json_encode([productJsonImportRecord()], JSON_THROW_ON_ERROR);
+    $service->importJson($committedJson, 0, 1, 500);
+    $committedProduct = Product::query()->sole();
+    $committedCategory = Category::query()->findOrFail($committedProduct->category_id);
+    $batch = [
+        productJsonImportRecord([
+            'productId' => '1002',
+            'name' => 'New Product In Failed Batch',
+            'brand' => 'New Brand In Failed Batch',
+            'categoryPaths' => [['New Batch Category']],
+            'breadcrumbPath' => ['New Batch Category', 'New Product In Failed Batch'],
+        ]),
+        productJsonImportRecord([
+            'productId' => '1003',
+            'name' => 'Blocked Product',
+            'categoryPaths' => [['Blocked Import Category']],
+            'breadcrumbPath' => ['Blocked Import Category', 'Blocked Product'],
+        ]),
+    ];
+    $batchJson = json_encode($batch, JSON_THROW_ON_ERROR);
+    $analysis = $service->analyzeJson($batchJson, 0, 2)->toArray();
+    expect($analysis['valid'])->toBe(2);
+    $newCategorySlug = $analysis['planned_records'][0]['category_slug'];
+    $blockedSlug = $analysis['planned_records'][1]['category_slug'];
+    $blockedCategory = Category::query()->create([
+        'name' => 'Blocked Import Category',
+        'slug' => $blockedSlug,
+    ]);
+    $blockedCategory->delete();
+    $before = Category::withTrashed()->findOrFail($blockedCategory->id)->getAttributes();
+
+    expect($analysis['planned_records'][1]['categories'][0]['slug'])->toBe($blockedSlug)
+        ->and(Category::withTrashed()->where('slug', $blockedSlug)->sole()->id)->toBe($blockedCategory->id);
+
+    expect(fn () => $service->importJson($batchJson, 0, 2, 500))
+        ->toThrow(RuntimeException::class, "Import Category conflict: Category ID {$blockedCategory->id} (slug: {$blockedCategory->slug}) is deleted.");
+
+    expect(Category::withTrashed()->findOrFail($blockedCategory->id)->getAttributes())->toBe($before)
+        ->and(Category::query()->withTrashed()->count())->toBe(3)
+        ->and(Category::query()->where('slug', $newCategorySlug)->exists())->toBeFalse()
+        ->and(Brand::query()->count())->toBe(1)
+        ->and(Product::query()->count())->toBe(1)
+        ->and(ProductVariant::query()->count())->toBe(1)
+        ->and($committedProduct->fresh()->category_id)->toBe($committedCategory->id);
+});
+
+test('imports valid Category paths up to three levels with stable IDs', function (array $path, int $levels): void {
+    $record = productJsonImportRecord([
+        'categoryPaths' => [$path],
+        'breadcrumbPath' => [...$path, 'Imported Product 1001'],
+    ]);
+    $json = json_encode([$record], JSON_THROW_ON_ERROR);
+    $service = app(ProductJsonImportService::class);
+    $service->importJson($json, 0, 1, 500);
+    $categories = Category::query()->orderBy('id')->get();
+
+    expect($categories)->toHaveCount($levels);
+    $parentId = null;
+    foreach ($categories as $category) {
+        expect($category->parent_id)->toBe($parentId);
+        $parentId = $category->id;
+    }
+
+    $ids = $categories->pluck('id')->all();
+    $result = $service->importJson($json, 0, 1, 500)->toArray();
+    expect($result['write_counters']['categories']['unchanged'])->toBe($levels)
+        ->and(Category::query()->orderBy('id')->pluck('id')->all())->toBe($ids)
+        ->and(Product::query()->sole()->category_id)->toBe($parentId);
+})->with([
+    'one level' => [['Beauty', 'One'], 1],
+    'two levels' => [['Beauty', 'One', 'Two'], 2],
+    'three levels' => [['Beauty', 'One', 'Two', 'Three'], 3],
+]);
+
+test('a valid source path with four Category levels rolls back the whole import batch', function (): void {
+    $path = ['Beauty', 'One', 'Two', 'Three', 'Four'];
+    $json = json_encode([productJsonImportRecord([
+        'categoryPaths' => [$path],
+        'breadcrumbPath' => [...$path, 'Imported Product 1001'],
+    ])], JSON_THROW_ON_ERROR);
+    $service = app(ProductJsonImportService::class);
+    $analysis = $service->analyzeJson($json, 0, 1)->toArray();
+    expect($analysis['valid'])->toBe(1)
+        ->and($analysis['planned_records'][0]['categories'])->toHaveCount(4);
+
+    expect(fn () => $service->importJson($json, 0, 1, 500))
+        ->toThrow(RuntimeException::class, 'exceeds maximum depth of 3');
+
+    expect(Brand::query()->withTrashed()->count())->toBe(0)
+        ->and(Category::query()->withTrashed()->count())->toBe(0)
+        ->and(Product::query()->withTrashed()->count())->toBe(0)
+        ->and(ProductVariant::query()->withTrashed()->count())->toBe(0);
+});
+
+test('reparenting a matching active Category cannot push its existing subtree to level four', function (): void {
+    $service = app(ProductJsonImportService::class);
+    $newPath = ['Beauty', 'New Parent', 'Root'];
+    $json = json_encode([productJsonImportRecord([
+        'productId' => '1002',
+        'name' => 'New Product In Failed Batch',
+        'brand' => 'New Brand In Failed Batch',
+        'categoryPaths' => [$newPath],
+        'breadcrumbPath' => [...$newPath, 'New Product In Failed Batch'],
+    ])], JSON_THROW_ON_ERROR);
+    $analysis = $service->analyzeJson($json, 0, 1)->toArray();
+    $newParentSlug = $analysis['planned_records'][0]['categories'][0]['slug'];
+    $rootAttributes = $analysis['planned_records'][0]['categories'][1];
+    expect($rootAttributes['parent_slug'])->toBe($newParentSlug)
+        ->and($analysis['planned_records'][0]['category_slug'])->toBe($rootAttributes['slug']);
+    $root = Category::query()->create(['name' => 'Root', 'slug' => $rootAttributes['slug']]);
+    $child = Category::query()->create(['name' => 'Existing Child', 'slug' => 'existing-child', 'parent_id' => $root->id]);
+    $grandchild = Category::query()->create(['name' => 'Existing Grandchild', 'slug' => 'existing-grandchild', 'parent_id' => $child->id]);
+    $brand = Brand::query()->create(['name' => 'Existing Brand', 'slug' => 'existing-brand']);
+    $existingProduct = Product::query()->create([
+        'brand_id' => $brand->id,
+        'category_id' => $grandchild->id,
+        'name' => 'Existing Product',
+        'slug' => 'existing-product',
+    ]);
+
+    expect(fn () => $service->importJson($json, 0, 1, 500))
+        ->toThrow(RuntimeException::class, 'exceeds maximum depth of 3');
+
+    expect(Category::query()->count())->toBe(3)
+        ->and(Category::query()->where('slug', $newParentSlug)->exists())->toBeFalse()
+        ->and(Category::query()->findOrFail($root->id)->parent_id)->toBeNull()
+        ->and(Category::query()->findOrFail($child->id)->parent_id)->toBe($root->id)
+        ->and(Category::query()->findOrFail($grandchild->id)->parent_id)->toBe($child->id)
+        ->and(Brand::query()->count())->toBe(1)
+        ->and(Product::query()->count())->toBe(1)
+        ->and(ProductVariant::query()->count())->toBe(0)
+        ->and(Product::query()->findOrFail($existingProduct->id)->category_id)->toBe($grandchild->id);
+});
+
+test('deleted descendants do not count toward active import hierarchy depth', function (): void {
+    $service = app(ProductJsonImportService::class);
+    $path = ['Beauty', 'New Parent', 'Root'];
+    $json = json_encode([productJsonImportRecord([
+        'productId' => '1002',
+        'name' => 'Second Imported Product',
+        'categoryPaths' => [$path],
+        'breadcrumbPath' => [...$path, 'Second Imported Product'],
+    ])], JSON_THROW_ON_ERROR);
+    $analysis = $service->analyzeJson($json, 0, 1)->toArray();
+    $newParentSlug = $analysis['planned_records'][0]['categories'][0]['slug'];
+    $rootAttributes = $analysis['planned_records'][0]['categories'][1];
+    expect($rootAttributes['parent_slug'])->toBe($newParentSlug)
+        ->and($analysis['planned_records'][0]['category_slug'])->toBe($rootAttributes['slug']);
+    $root = Category::query()->create(['name' => 'Root', 'slug' => $rootAttributes['slug']]);
+    $child = Category::query()->create(['name' => 'Active Child', 'slug' => 'active-child', 'parent_id' => $root->id]);
+    $deletedGrandchild = Category::query()->create(['name' => 'Deleted Grandchild', 'slug' => 'deleted-grandchild', 'parent_id' => $child->id]);
+    $deletedGrandchild->delete();
+    $result = $service->importJson($json, 0, 1, 500)->toArray();
+    $newParent = Category::query()->where('slug', $newParentSlug)->sole();
+
+    expect($result['write_counters']['categories']['updated'])->toBe(1)
+        ->and($result['write_counters']['categories']['created'])->toBe(1)
+        ->and(Category::query()->findOrFail($root->id)->parent_id)->toBe($newParent->id)
+        ->and(Category::query()->findOrFail($child->id)->parent_id)->toBe($root->id)
+        ->and(Category::withTrashed()->findOrFail($deletedGrandchild->id)->trashed())->toBeTrue()
+        ->and(Category::withTrashed()->findOrFail($deletedGrandchild->id)->parent_id)->toBe($child->id)
+        ->and(Product::query()->sole()->category_id)->toBe($root->id);
+});
+
+test('opposite valid source paths have distinct Category identities and preserve acyclic trees', function (): void {
+    $records = [
+        productJsonImportRecord([
+            'categoryPaths' => [['Beauty', 'A', 'B']],
+            'breadcrumbPath' => ['Beauty', 'A', 'B', 'Imported Product 1001'],
+        ]),
+        productJsonImportRecord([
+            'productId' => '1002',
+            'name' => 'Second Imported Product',
+            'categoryPaths' => [['Beauty', 'B', 'A']],
+            'breadcrumbPath' => ['Beauty', 'B', 'A', 'Second Imported Product'],
+        ]),
+    ];
+    $json = json_encode($records, JSON_THROW_ON_ERROR);
+    $service = app(ProductJsonImportService::class);
+    $analysis = $service->analyzeJson($json, 0, 2)->toArray();
+    $first = $analysis['planned_records'][0]['categories'];
+    $second = $analysis['planned_records'][1]['categories'];
+    expect($analysis['valid'])->toBe(2)
+        ->and($first[0]['slug'])->not->toBe($second[1]['slug'])
+        ->and($first[1]['slug'])->not->toBe($second[0]['slug'])
+        ->and($first[1]['parent_slug'])->toBe($first[0]['slug'])
+        ->and($second[1]['parent_slug'])->toBe($second[0]['slug']);
+
+    $result = $service->importJson($json, 0, 2, 500)->toArray();
+    expect($result['write_counters']['categories']['created'])->toBe(4)
+        ->and(Category::query()->count())->toBe(4)
+        ->and(Product::query()->count())->toBe(2);
+    foreach ([$first, $second] as $path) {
+        $root = Category::query()->where('slug', $path[0]['slug'])->sole();
+        $child = Category::query()->where('slug', $path[1]['slug'])->sole();
+        expect($root->parent_id)->toBeNull()
+            ->and($child->parent_id)->toBe($root->id);
+    }
+});
+
+test('an unresolved import parent reference fails before writing Categories or Products', function (): void {
+    $service = app(ProductJsonImportService::class);
+    $analysis = $service->analyzeJson(json_encode([productJsonImportRecord()], JSON_THROW_ON_ERROR))->toArray();
+    $analysis['planned_records'][0]['categories'][0]['parent_slug'] = 'missing-parent-slug';
+
+    expect(fn () => $service->persistAnalysis(new ProductImportResult($analysis), 500))
+        ->toThrow(RuntimeException::class, 'references unresolved parent slug missing-parent-slug');
+
+    expect(Brand::query()->withTrashed()->count())->toBe(0)
+        ->and(Category::query()->withTrashed()->count())->toBe(0)
+        ->and(Product::query()->withTrashed()->count())->toBe(0);
+});
+
+test('a destination invalidated after Category resolution rolls back the whole import batch', function (): void {
+    $eventName = 'eloquent.created: '.Category::class;
+    Event::listen($eventName, function (Category $category): void {
+        if ($category->parent_id !== null) {
+            DB::table('categories')->where('id', $category->id)->update(['deleted_at' => now()]);
+        }
+    });
+
+    try {
+        expect(fn () => app(ProductJsonImportService::class)->importJson(
+            json_encode([productJsonImportRecord()], JSON_THROW_ON_ERROR),
+            0,
+            1,
+            500,
+        ))->toThrow(RuntimeException::class, 'Import destination Category is missing or deleted.');
+    } finally {
+        Event::forget($eventName);
+    }
+
+    expect(Brand::query()->withTrashed()->count())->toBe(0)
+        ->and(Category::query()->withTrashed()->count())->toBe(0)
+        ->and(Product::query()->withTrashed()->count())->toBe(0)
+        ->and(ProductVariant::query()->withTrashed()->count())->toBe(0);
 });
 
 test('image synchronization is idempotent and preserves stale unmanaged images', function (): void {

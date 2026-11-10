@@ -15,7 +15,7 @@ class AdminListRequest extends FormRequest
     /** @return array<string, mixed> */
     public function rules(): array
     {
-        return [
+        $rules = [
             'search' => ['sometimes', 'string', 'max:255'],
             'branch_id' => ['sometimes', 'integer', 'exists:branches,id'],
             'category_id' => ['sometimes', 'integer', 'exists:categories,id'],
@@ -29,5 +29,16 @@ class AdminListRequest extends FormRequest
             'page' => ['sometimes', 'integer', 'min:1'],
             'per_page' => ['sometimes', 'integer', 'between:1,100'],
         ];
+
+        if ($this->routeIs('api.v1.admin.products.index')) {
+            $rules['category_id'] = [
+                Rule::requiredIf($this->input('category_scope') === 'tree'),
+                'integer',
+                Rule::exists('categories', 'id')->whereNull('deleted_at'),
+            ];
+            $rules['category_scope'] = ['sometimes', Rule::in(['direct', 'tree'])];
+        }
+
+        return $rules;
     }
 }

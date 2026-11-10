@@ -162,7 +162,9 @@ class ProductImportRepository
             'reviews' => $this->reviewSynchronizationCounters(),
         ];
         $brands = $this->persistBrands($records, $counters['brands']);
-        $categories = $this->persistCategories($records, $counters['categories']);
+        $hierarchyChangedIds = [];
+        $categories = $this->persistCategories($records, $counters['categories'], $hierarchyChangedIds);
+        $this->assertAffectedCategoryHierarchyWithinThreeLevels($hierarchyChangedIds);
         $samples = [];
 
         foreach ($records as $record) {
@@ -297,14 +299,18 @@ class ProductImportRepository
     /**
      * @param  list<array<string, mixed>>  $records
      * @param  array{created: int, updated: int, restored: int, unchanged: int}  $counters
+     * @param  array<int, true>  $hierarchyChangedIds
      * @return array<string, Category>
      */
-    private function persistCategories(array $records, array &$counters): array
+    private function persistCategories(array $records, array &$counters, array &$hierarchyChangedIds): array
     {
         $resolved = [];
 
         foreach ($this->uniqueCategories($records) as $slug => $attributes) {
             $parentSlug = $attributes['parent_slug'];
+            if ($parentSlug !== null && ! isset($resolved[$parentSlug])) {
+                throw new RuntimeException("Import Category hierarchy conflict: Category slug {$slug} references unresolved parent slug {$parentSlug}.");
+            }
             $parentId = $parentSlug === null ? null : $resolved[$parentSlug]->id;
             $category = Category::query()->withTrashed()->where('slug', $slug)->lockForUpdate()->first();
 
@@ -312,19 +318,23 @@ class ProductImportRepository
                 unset($attributes['parent_slug']);
                 $category = Category::query()->create($attributes + ['parent_id' => $parentId]);
                 $counters['created']++;
+                $hierarchyChangedIds[$category->id] = true;
             } else {
-                $restored = $category->trashed();
-                $category->fill(['name' => $attributes['name'], 'parent_id' => $parentId]);
+                if ($category->trashed()) {
+                    throw new RuntimeException("Import Category conflict: Category ID {$category->id} (slug: {$category->slug}) is deleted. Restore it through Admin before retrying the batch.");
+                }
 
-                if ($restored) {
-                    $category->is_active = true;
-                    $category->restore();
-                    $counters['restored']++;
-                } elseif ($category->isDirty()) {
+                $category->fill(['name' => $attributes['name'], 'parent_id' => $parentId]);
+                $parentChanged = $category->isDirty('parent_id');
+
+                if ($category->isDirty()) {
                     $category->save();
                     $counters['updated']++;
                 } else {
                     $counters['unchanged']++;
+                }
+                if ($parentChanged) {
+                    $hierarchyChangedIds[$category->id] = true;
                 }
             }
 
@@ -332,6 +342,63 @@ class ProductImportRepository
         }
 
         return $resolved;
+    }
+
+    /** @param array<int, true> $hierarchyChangedIds */
+    private function assertAffectedCategoryHierarchyWithinThreeLevels(array $hierarchyChangedIds): void
+    {
+        if ($hierarchyChangedIds === []) {
+            return;
+        }
+
+        $categories = Category::query()->get(['id', 'parent_id', 'slug'])->keyBy('id');
+        $childrenByParent = [];
+        foreach ($categories as $category) {
+            if ($category->parent_id !== null) {
+                $childrenByParent[(int) $category->parent_id][] = $category->id;
+            }
+        }
+
+        foreach (array_keys($hierarchyChangedIds) as $id) {
+            $affected = $categories->get($id);
+            if ($affected === null) {
+                throw new RuntimeException("Import destination Category is missing or deleted. Category ID {$id}.");
+            }
+
+            $seenAncestors = [$id => true];
+            $parentId = $affected->parent_id;
+            $parentDepth = 0;
+            while ($parentId !== null) {
+                $parentId = (int) $parentId;
+                if (isset($seenAncestors[$parentId])) {
+                    throw new RuntimeException("Import Category hierarchy conflict: Category ID {$id} (slug: {$affected->slug}) has a parent cycle.");
+                }
+                $seenAncestors[$parentId] = true;
+                $parent = $categories->get($parentId);
+                if ($parent === null) {
+                    throw new RuntimeException("Import Category hierarchy conflict: Category ID {$id} (slug: {$affected->slug}) references missing or deleted parent ID {$parentId}.");
+                }
+                $parentDepth++;
+                $parentId = $parent->parent_id;
+            }
+
+            $frontier = [[$id, $parentDepth + 1]];
+            $visited = [];
+            for ($index = 0; $index < count($frontier); $index++) {
+                [$nodeId, $level] = $frontier[$index];
+                if (isset($visited[$nodeId])) {
+                    throw new RuntimeException("Import Category hierarchy conflict: Category ID {$id} (slug: {$affected->slug}) has a descendant cycle.");
+                }
+                $visited[$nodeId] = true;
+                if ($level > 3) {
+                    $node = $categories->get($nodeId);
+                    throw new RuntimeException("Import Category hierarchy conflict: Category ID {$id} (slug: {$affected->slug}) exceeds maximum depth of 3 at Category ID {$nodeId} (slug: {$node->slug}).");
+                }
+                foreach ($childrenByParent[$nodeId] ?? [] as $childId) {
+                    $frontier[] = [$childId, $level + 1];
+                }
+            }
+        }
     }
 
     /**
@@ -345,6 +412,10 @@ class ProductImportRepository
         Category $category,
         array &$counters,
     ): array {
+        if (Category::query()->whereKey($category->id)->lockForUpdate()->first(['id']) === null) {
+            throw new RuntimeException('Import destination Category is missing or deleted.');
+        }
+
         $product = Product::query()->withTrashed()
             ->where(function ($query) use ($record): void {
                 $query->where(function ($identity) use ($record): void {

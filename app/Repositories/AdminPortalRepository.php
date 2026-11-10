@@ -26,6 +26,7 @@ use App\Support\MediaUrl;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -166,14 +167,35 @@ class AdminPortalRepository
     /** @param array<string, mixed> $filters @return LengthAwarePaginator<int, Product> */
     public function products(array $filters): LengthAwarePaginator
     {
-        return Product::query()->with(['brand:id,name,slug', 'category:id,name,slug'])
+        $query = Product::query()->with(['brand:id,name,slug', 'category:id,name,slug'])
             ->with(['images' => fn ($query) => $query->orderByDesc('is_primary')->orderBy('sort_order')->orderBy('id')])
             ->withCount('variants')
             ->when(filled($filters['search'] ?? null), fn (Builder $query) => $query->where('name', 'like', '%'.trim((string) $filters['search']).'%'))
-            ->when(isset($filters['category_id']), fn (Builder $query) => $query->where('category_id', $filters['category_id']))
             ->when(isset($filters['brand_id']), fn (Builder $query) => $query->where('brand_id', $filters['brand_id']))
-            ->when(array_key_exists('is_active', $filters), fn (Builder $query) => $query->where('is_active', (bool) $filters['is_active']))
-            ->latest()->paginate((int) ($filters['per_page'] ?? 15));
+            ->when(array_key_exists('is_active', $filters), fn (Builder $query) => $query->where('is_active', (bool) $filters['is_active']));
+
+        if (isset($filters['category_id'])) {
+            $categoryId = (int) $filters['category_id'];
+            if (($filters['category_scope'] ?? 'direct') === 'tree') {
+                $query->where(function (Builder $products) use ($categoryId): void {
+                    $products->where('category_id', $categoryId)
+                        ->orWhereIn('category_id', Category::query()->select('id')->where('parent_id', $categoryId))
+                        ->orWhereIn('category_id', Category::query()->select('id')->whereIn(
+                            'parent_id', Category::query()->select('id')->where('parent_id', $categoryId),
+                        ));
+                });
+            } else {
+                $query->where('category_id', $categoryId);
+            }
+        }
+
+        if (($filters['sort'] ?? 'newest') === 'name') {
+            $query->orderBy('products.name')->orderBy('products.id');
+        } else {
+            $query->orderByDesc('products.created_at')->orderByDesc('products.id');
+        }
+
+        return $query->paginate((int) ($filters['per_page'] ?? 15));
     }
 
     public function product(int $id): ?Product
@@ -238,15 +260,14 @@ class AdminPortalRepository
             $query->orderBy('name');
         }
         $items = $query->orderBy('id')->paginate((int) ($filters['per_page'] ?? 100));
-        $this->loadCategoryAncestors($items);
+        $this->loadCategoryAncestors($items->getCollection());
 
         return $items;
     }
 
-    /** @param LengthAwarePaginator<int, Category> $items */
-    private function loadCategoryAncestors(LengthAwarePaginator $items): void
+    /** @param Collection<int, Category> $rows */
+    private function loadCategoryAncestors(Collection $rows): void
     {
-        $rows = $items->getCollection();
         $byId = $rows->keyBy('id')->all();
         $frontier = $rows->pluck('parent_id')->filter()->unique()->values()->all();
         $seen = array_fill_keys(array_keys($byId), true);
@@ -285,8 +306,13 @@ class AdminPortalRepository
 
     public function category(int $id): ?Category
     {
-        return Category::query()->with(['parent:id,name,slug', 'children' => fn ($query) => $query->orderBy('sort_order')])
+        $category = Category::query()->with(['parent:id,name,slug', 'children' => fn ($query) => $query->orderBy('sort_order')])
             ->withCount('products')->find($id);
+        if ($category !== null) {
+            $this->loadCategoryAncestors(collect([$category]));
+        }
+
+        return $category;
     }
 
     /** @param array<string, mixed> $data */
