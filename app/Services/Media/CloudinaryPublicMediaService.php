@@ -5,6 +5,7 @@ namespace App\Services\Media;
 use Illuminate\Http\UploadedFile;
 use InvalidArgumentException;
 use RuntimeException;
+use UnexpectedValueException;
 
 final class CloudinaryPublicMediaService implements PublicMediaServiceContract
 {
@@ -33,8 +34,8 @@ final class CloudinaryPublicMediaService implements PublicMediaServiceContract
             'use_filename' => false,
         ]));
 
-        if (($response['public_id'] ?? null) !== $publicId || ($response['resource_type'] ?? 'image') !== 'image') {
-            throw new RuntimeException('Cloudinary returned an unexpected public media identifier.');
+        if (($response['public_id'] ?? null) !== $publicId || ($response['resource_type'] ?? null) !== 'image') {
+            throw new UnexpectedValueException('Cloudinary returned an unexpected public media identifier.');
         }
 
         return new MediaObject(

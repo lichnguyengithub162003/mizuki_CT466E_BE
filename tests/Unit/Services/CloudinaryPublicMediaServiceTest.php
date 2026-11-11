@@ -60,6 +60,28 @@ test('cloudinary upload uses a deterministic owned public id and returns canonic
         ->and($object->height)->toBe(480);
 });
 
+test('cloudinary upload rejects a wrong or malformed post-request identifier', function (array $response): void {
+    $key = 'public/products/42/gallery/550e8400-e29b-41d4-a716-446655440000.jpg';
+    $client = Mockery::mock(CloudinaryClientContract::class);
+    $client->shouldReceive('upload')->once()->andReturn($response);
+    $client->shouldNotReceive('destroy');
+    app()->instance(CloudinaryClientContract::class, $client);
+
+    expect(fn () => app(CloudinaryPublicMediaService::class)->put($key, 'image-bytes', 'image/jpeg'))
+        ->toThrow(UnexpectedValueException::class, 'unexpected public media identifier');
+})->with([
+    'wrong public id' => [[
+        'public_id' => 'mizuki/products/42/gallery/another-object',
+        'resource_type' => 'image',
+    ]],
+    'missing public id' => [[
+        'resource_type' => 'image',
+    ]],
+    'missing resource type' => [[
+        'public_id' => 'mizuki/products/42/gallery/550e8400-e29b-41d4-a716-446655440000',
+    ]],
+]);
+
 test('cloudinary delivery URL is pure secure optimized and unresized', function (): void {
     $reference = 'cloudinary:mizuki/brands/7/logo/550e8400-e29b-41d4-a716-446655440000';
 

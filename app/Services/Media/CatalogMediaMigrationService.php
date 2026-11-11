@@ -4,18 +4,28 @@ namespace App\Services\Media;
 
 use App\Models\ProductImage;
 use App\Repositories\CatalogMediaMigrationRepository;
+use Cloudinary\Api\Exception\AlreadyExists;
+use Cloudinary\Api\Exception\GeneralError;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Exception\RequestException;
 use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Filesystem\FilesystemManager;
 use InvalidArgumentException;
+use RuntimeException;
 use Throwable;
+use UnexpectedValueException;
 
 final class CatalogMediaMigrationService
 {
     private const ALLOWED_EXTENSIONS = ['jpg', 'png', 'webp'];
 
+    private const OWNERSHIP_MARKER_TYPE = 'catalog_media_migration_v1';
+
     public function __construct(
         private readonly CatalogMediaMigrationRepository $repository,
         private readonly PublicMediaServiceContract $publicMedia,
+        private readonly CloudinaryClientContract $cloudinary,
+        private readonly PublicMediaReference $references,
         private readonly MediaKeyGenerator $keys,
         private readonly FilesystemManager $filesystems,
     ) {}
@@ -67,69 +77,229 @@ final class CatalogMediaMigrationService
                 continue;
             }
 
-            $this->migrateImage($image, $path, $extension, $result);
+            $this->migrateImage($image, $path, $source['source_reference'], $extension, $result);
         }
 
         return $result;
     }
 
     /** @param array<string, mixed> $result */
-    private function migrateImage(ProductImage $image, string $path, string $extension, array &$result): void
+    private function migrateImage(ProductImage $image, string $path, string $sourceReference, string $extension, array &$result): void
     {
-        $key = $image->product_variant_id === null
-            ? $this->keys->productGallery((int) $image->product_id, $extension)
-            : $this->keys->productVariant((int) $image->product_id, (int) $image->product_variant_id, $extension);
-        $sourceReference = (string) $image->image_url;
-        $bytes = filesize($path) ?: 0;
+        $expectedReference = (string) $image->image_url;
+        $snapshot = null;
 
         try {
-            $object = $this->publicMedia->put(
-                key: $key,
-                contents: $path,
-                mimeType: mime_content_type($path) ?: null,
-                originalName: basename($path),
-            );
-            $result['successful_uploads']++;
-            $result['total_source_bytes_uploaded'] += $bytes;
-        } catch (Throwable $exception) {
-            $result['failed_uploads']++;
-            $result['failures']++;
-            $this->record($result, $image, 'upload_failed', $exception->getMessage());
+            try {
+                $source = $this->snapshotSource($path);
+                $snapshot = $source['handle'];
+                $sourceSha256 = $source['sha256'];
+                $bytes = $source['bytes'];
+                $key = $this->keys->catalogMigration(
+                    (int) $image->id,
+                    (int) $image->product_id,
+                    $image->product_variant_id === null ? null : (int) $image->product_variant_id,
+                    $sourceReference,
+                    $sourceSha256,
+                    $extension,
+                );
+                $canonicalReference = $this->references->cloudinaryFromLocal($key);
+                $publicId = $this->references->cloudinaryPublicId($canonicalReference);
+                $marker = [
+                    'mizuki_migration' => self::OWNERSHIP_MARKER_TYPE,
+                    'mizuki_product_image_id' => (string) $image->id,
+                    'mizuki_source_sha256' => $sourceSha256,
+                ];
+                $filename = $this->multipartFilename($sourceReference, $extension);
+            } catch (Throwable) {
+                $result['failed_uploads']++;
+                $result['failures']++;
+                $this->record($result, $image, 'upload_failed', 'Catalog source could not be prepared before upload.');
 
-            return;
-        }
-
-        try {
-            if (! str_starts_with($object->key, 'cloudinary:mizuki/')) {
-                throw new InvalidArgumentException('Public media upload did not return an app-owned Cloudinary reference.');
+                return;
             }
 
-            if (! $this->repository->replaceReference($image, $sourceReference, $object->key)) {
-                throw new InvalidArgumentException('Product image changed before its migrated reference could be saved.');
+            try {
+                $object = $this->publicMedia->put(
+                    key: $key,
+                    contents: $source['path'],
+                    mimeType: $source['mime_type'],
+                    originalName: basename($path),
+                    options: ['context' => $marker, 'filename' => $filename],
+                );
+                if ($object->key !== $canonicalReference) {
+                    throw new UnexpectedValueException('Public media upload returned an unexpected canonical reference.');
+                }
+                $result['successful_uploads']++;
+                $result['total_source_bytes_uploaded'] += $bytes;
+            } catch (Throwable $exception) {
+                if (! $this->mayHaveUploaded($exception)) {
+                    $result['failed_uploads']++;
+                    $result['failures']++;
+                    $this->record($result, $image, 'upload_failed', 'Catalog upload failed.');
+
+                    return;
+                }
+
+                $ownership = $this->ownershipStatus($publicId, $marker);
+                if ($ownership !== 'owned') {
+                    $result[$ownership === 'conflict' ? 'ownership_conflicts' : 'unresolved_uploads']++;
+                    $result['manual_reconciliation_required']++;
+                    $result['failures']++;
+                    $this->record($result, $image, $ownership === 'conflict' ? 'ownership_conflict' : 'upload_unresolved');
+
+                    return;
+                }
+
+                $result['reconciled_uploads']++;
             }
 
-            $result['db_updates']++;
-            $this->record($result, $image, 'migrated', reference: $object->key);
-        } catch (Throwable $exception) {
+            try {
+                if ($this->repository->replaceReference($image, $expectedReference, $canonicalReference)) {
+                    $result['db_updates']++;
+                    $this->record($result, $image, 'migrated', reference: $canonicalReference);
+
+                    return;
+                }
+
+                if ($this->repository->currentReference($image) === $canonicalReference) {
+                    $this->record($result, $image, 'already_migrated', reference: $canonicalReference);
+
+                    return;
+                }
+            } catch (Throwable) {
+                $result['db_failures']++;
+                $result['manual_reconciliation_required']++;
+                $result['failures']++;
+                $this->record($result, $image, 'manual_reconciliation_required', 'Database state could not be verified after upload.');
+
+                return;
+            }
+
             $result['db_failures']++;
+            $result['manual_reconciliation_required']++;
             $result['failures']++;
-            $compensated = $this->compensate($object->key);
-            $result[$compensated ? 'compensated_failures' : 'compensation_failures']++;
-            $this->record($result, $image, 'db_failed', $exception->getMessage(), $object->key);
+            $this->record($result, $image, 'manual_reconciliation_required', 'Product image changed before its migrated reference could be saved.');
+        } finally {
+            if (is_resource($snapshot)) {
+                fclose($snapshot);
+            }
         }
     }
 
-    private function compensate(string $reference): bool
+    /** @return array{handle: resource, path: string, sha256: string, bytes: int, mime_type: ?string} */
+    private function snapshotSource(string $path): array
+    {
+        $source = @fopen($path, 'rb');
+        if ($source === false) {
+            throw new RuntimeException('Catalog source could not be opened.');
+        }
+
+        $snapshot = tmpfile();
+        if ($snapshot === false) {
+            fclose($source);
+            throw new RuntimeException('Catalog source snapshot could not be created.');
+        }
+
+        try {
+            $sourceStats = fstat($source);
+            $expectedBytes = $sourceStats['size'] ?? null;
+            if (! is_int($expectedBytes) || $expectedBytes < 0 || $expectedBytes === PHP_INT_MAX) {
+                throw new RuntimeException('Catalog source size could not be determined.');
+            }
+
+            $bytes = stream_copy_to_stream($source, $snapshot, $expectedBytes + 1);
+            if ($bytes === false || $bytes !== $expectedBytes || fgetc($source) !== false || ! fflush($snapshot)) {
+                throw new RuntimeException('Catalog source snapshot is incomplete.');
+            }
+
+            $snapshotPath = stream_get_meta_data($snapshot)['uri'] ?? null;
+            if (! is_string($snapshotPath) || ! is_file($snapshotPath)) {
+                throw new RuntimeException('Catalog source snapshot path is unavailable.');
+            }
+
+            $sha256 = hash_file('sha256', $snapshotPath);
+            if ($sha256 === false) {
+                throw new RuntimeException('Catalog source snapshot could not be hashed.');
+            }
+
+            return [
+                'handle' => $snapshot,
+                'path' => $snapshotPath,
+                'sha256' => $sha256,
+                'bytes' => $bytes,
+                'mime_type' => mime_content_type($snapshotPath) ?: null,
+            ];
+        } catch (Throwable $exception) {
+            fclose($snapshot);
+            throw $exception;
+        } finally {
+            fclose($source);
+        }
+    }
+
+    private function multipartFilename(string $sourceReference, string $extension): string
+    {
+        $basename = basename(str_replace('\\', '/', $sourceReference));
+        $sourceExtension = strtolower(pathinfo($basename, PATHINFO_EXTENSION));
+        $sourceExtension = in_array($sourceExtension, ['jpeg', 'jpe'], true) ? 'jpg' : $sourceExtension;
+        if (! in_array($extension, self::ALLOWED_EXTENSIONS, true) || $sourceExtension !== $extension) {
+            throw new InvalidArgumentException('Catalog source filename has an unsupported extension.');
+        }
+
+        $stem = preg_replace('/[^A-Za-z0-9_-]+/', '-', pathinfo($basename, PATHINFO_FILENAME));
+        $stem = trim((string) $stem, '-');
+        if ($stem === '') {
+            $stem = 'catalog-image';
+        }
+
+        return substr($stem, 0, 120).'.'.$extension;
+    }
+
+    private function mayHaveUploaded(Throwable $exception): bool
+    {
+        if ($exception instanceof AlreadyExists || $exception instanceof GeneralError || $exception instanceof ConnectException
+            || $exception instanceof UnexpectedValueException) {
+            return true;
+        }
+
+        return $exception instanceof RequestException
+            && ($exception->getResponse() === null || $exception->getResponse()->getStatusCode() >= 500);
+    }
+
+    /** @param array<string, string> $marker */
+    private function ownershipStatus(string $publicId, array $marker): string
     {
         try {
-            return $this->publicMedia->delete($reference);
+            $asset = $this->cloudinary->lookupAsset($publicId);
         } catch (Throwable) {
-            return false;
+            return 'unresolved';
         }
+
+        if ($asset === null) {
+            return 'missing';
+        }
+        if (($asset['public_id'] ?? null) !== $publicId
+            || ($asset['resource_type'] ?? null) !== 'image'
+            || ($asset['type'] ?? null) !== 'upload') {
+            return 'unresolved';
+        }
+
+        $context = $asset['context']['custom'] ?? null;
+        if (! is_array($context)) {
+            return 'conflict';
+        }
+        foreach ($marker as $key => $expected) {
+            if (($context[$key] ?? null) !== $expected) {
+                return 'conflict';
+            }
+        }
+
+        return 'owned';
     }
 
     /**
-     * @return array{status: string, path?: string, extension?: string}
+     * @return array{status: string, path?: string, source_reference?: string, extension?: string}
      */
     private function localSource(string $reference): array
     {
@@ -172,7 +342,7 @@ final class CatalogMediaMigrationService
             return ['status' => 'missing_source'];
         }
 
-        return ['status' => 'eligible', 'path' => $path, 'extension' => $extension];
+        return ['status' => 'eligible', 'path' => $path, 'source_reference' => $relative, 'extension' => $extension];
     }
 
     private function relativePublicPath(string $reference): ?string
@@ -255,6 +425,10 @@ final class CatalogMediaMigrationService
             'planned_source_bytes' => 0,
             'successful_uploads' => 0,
             'failed_uploads' => 0,
+            'reconciled_uploads' => 0,
+            'unresolved_uploads' => 0,
+            'ownership_conflicts' => 0,
+            'manual_reconciliation_required' => 0,
             'db_updates' => 0,
             'db_failures' => 0,
             'compensated_failures' => 0,

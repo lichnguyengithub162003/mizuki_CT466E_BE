@@ -14,22 +14,33 @@ class MigrateCatalogMedia extends Command
         {--from-id= : Inclusive first product ID}
         {--to-id= : Inclusive last product ID}
         {--product=* : Restrict to product ID; repeat for a list}
-        {--dry-run : Report the plan without uploads or database writes}';
+        {--dry-run : Report the plan without uploads or database writes (default)}
+        {--apply : Explicitly upload images and update database references}';
 
-    protected $description = 'Safely migrate a bounded batch of local catalog images to Cloudinary';
+    protected $description = 'Plan a bounded catalog image migration; use --apply for live changes';
 
     public function handle(CatalogMediaMigrationService $service): int
     {
+        if ($this->option('apply') && $this->option('dry-run')) {
+            $this->error('Choose either --apply or --dry-run.');
+
+            return self::FAILURE;
+        }
+
         try {
             $result = $service->execute(
                 limit: $this->integerOption('limit') ?? 50,
                 fromId: $this->integerOption('from-id'),
                 toId: $this->integerOption('to-id'),
                 productIds: $this->productIds(),
-                dryRun: (bool) $this->option('dry-run'),
+                dryRun: ! $this->option('apply'),
             );
-        } catch (Throwable $exception) {
-            $this->error($exception->getMessage());
+        } catch (InvalidArgumentException) {
+            $this->error('Catalog migration options or configuration are invalid.');
+
+            return self::FAILURE;
+        } catch (Throwable) {
+            $this->error('Catalog migration failed. Review the batch state before retrying.');
 
             return self::FAILURE;
         }

@@ -44,4 +44,16 @@ class CatalogMediaMigrationRepository
             ->where('image_url', $expected)
             ->update(['image_url' => $replacement]) === 1;
     }
+
+    public function currentReference(ProductImage $image): ?string
+    {
+        $reference = ProductImage::query()->whereKey($image->id)->value('image_url');
+
+        return is_string($reference) ? $reference : null;
+    }
+
+    public function referenceInUse(string $reference): bool
+    {
+        return ProductImage::query()->where('image_url', $reference)->exists();
+    }
 }

@@ -4,9 +4,12 @@ namespace App\Services\Media;
 
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use Ramsey\Uuid\Uuid;
 
 final class MediaKeyGenerator
 {
+    private const CATALOG_MIGRATION_NAMESPACE_V1 = 'c4c802af-67ec-4ab6-a420-f34739bdf65a';
+
     public function productGallery(int $productId, string $extension): string
     {
         return $this->entityKey("public/products/{$this->id($productId)}/gallery", $extension);
@@ -18,6 +21,38 @@ final class MediaKeyGenerator
             "public/products/{$this->id($productId)}/variants/{$this->id($variantId)}",
             $extension,
         );
+    }
+
+    public function catalogMigration(
+        int $imageId,
+        int $productId,
+        ?int $variantId,
+        string $sourceReference,
+        string $sourceSha256,
+        string $extension,
+    ): string {
+        $imageId = $this->id($imageId);
+        $productId = $this->id($productId);
+        $variantId = $variantId === null ? null : $this->id($variantId);
+        if ($sourceReference === '' || trim($sourceReference) !== $sourceReference || str_contains($sourceReference, '\\')
+            || str_starts_with($sourceReference, '/') || preg_match('/^[a-f0-9]{64}$/', $sourceSha256) !== 1) {
+            throw new InvalidArgumentException('Catalog migration requires a normalized source and SHA-256 digest.');
+        }
+
+        $identity = json_encode([
+            'version' => 1,
+            'image_id' => $imageId,
+            'product_id' => $productId,
+            'variant_id' => $variantId,
+            'source' => $sourceReference,
+            'sha256' => $sourceSha256,
+        ], JSON_THROW_ON_ERROR);
+        $uuid = Uuid::uuid5(self::CATALOG_MIGRATION_NAMESPACE_V1, $identity)->toString();
+        $directory = $variantId === null
+            ? "public/products/{$productId}/gallery"
+            : "public/products/{$productId}/variants/{$variantId}";
+
+        return $this->assertValid($directory.'/'.$uuid.'.'.$this->extension($extension));
     }
 
     public function brandLogo(int $brandId, string $extension): string
