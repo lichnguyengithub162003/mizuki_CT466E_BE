@@ -50,6 +50,53 @@ class AdminPortalService extends BaseService
         return $this->repository->customer($actor, $id);
     }
 
+    /**
+     * @param array<string, mixed> $layout
+     * @param array<string, mixed> $mediaChanges
+     * @return array<string, mixed>|null
+     */
+    public function saveBrandStorefrontDraft(User $actor, int $brandId, array $layout, array $mediaChanges): ?array
+    {
+        foreach (['desktop_banner_upload_token', 'mobile_banner_upload_token', 'supporting_image_upload_token'] as $field) {
+            if (isset($mediaChanges[$field])) {
+                $this->media->assertConsumableTokens($actor, [(string) $mediaChanges[$field]]);
+            }
+        }
+
+        return $this->mediaMutation(function (array &$promotions) use ($actor, $brandId, $layout, $mediaChanges): ?array {
+            $brand = Brand::query()->whereKey($brandId)->lockForUpdate()->first();
+            if ($brand === null) {
+                return null;
+            }
+
+            $base = $brand->storefront_draft ?? $brand->storefront_published ?? [];
+            $assets = $base['assets'] ?? [];
+            foreach ([
+                'desktop_banner' => 'brandBanner',
+                'mobile_banner' => 'brandMobileBanner',
+                'supporting_image' => 'brandSupportingImage',
+            ] as $key => $generator) {
+                $tokenField = $key.'_upload_token';
+                $removeField = 'remove_'.$key;
+                if (isset($mediaChanges[$tokenField])) {
+                    $assets[$key] = $this->media->promoteOwned(
+                        $actor,
+                        (string) $mediaChanges[$tokenField],
+                        fn ($upload): string => $this->mediaKeys->{$generator}($brand->id, $upload->extension),
+                        $promotions,
+                    );
+                } elseif ($mediaChanges[$removeField] ?? false) {
+                    $assets[$key] = null;
+                }
+            }
+            $draft = [...$layout, 'assets' => $assets];
+            $brand->storefront_draft = $draft;
+            $brand->save();
+
+            return $draft;
+        });
+    }
+
     /** @param array<string, mixed> $filters */
     public function products(array $filters): LengthAwarePaginator
     {
@@ -462,19 +509,27 @@ class AdminPortalService extends BaseService
     {
         $this->validateSingleMediaInput($actor, $data, 'logo_upload_token', 'logo_url');
         $this->validateSingleMediaInput($actor, $data, 'banner_upload_token', 'banner_image');
+        $this->validateSingleMediaInput($actor, $data, 'mobile_banner_upload_token', 'mobile_banner_image');
+        $this->validateSingleMediaInput($actor, $data, 'supporting_upload_token', 'supporting_image');
         $data = $this->normalizeCurrentReferences($brand, $data, [
             'logo_upload_token' => 'logo_url',
             'banner_upload_token' => 'banner_image',
+            'mobile_banner_upload_token' => 'mobile_banner_image',
+            'supporting_upload_token' => 'supporting_image',
         ]);
         $oldReferences = $brand === null ? [] : $this->changedOldReferences($brand, $data, [
             'logo_upload_token' => 'logo_url',
             'banner_upload_token' => 'banner_image',
+            'mobile_banner_upload_token' => 'mobile_banner_image',
+            'supporting_upload_token' => 'supporting_image',
         ]);
 
         return $this->mediaMutation(function (array &$promotions) use ($actor, $brand, $data): Brand {
             $baseData = $this->withoutTokenBackedFields($data, [
                 'logo_upload_token' => 'logo_url',
                 'banner_upload_token' => 'banner_image',
+                'mobile_banner_upload_token' => 'mobile_banner_image',
+                'supporting_upload_token' => 'supporting_image',
             ]);
             $saved = $this->repository->saveBrand($brand, $baseData);
             $updates = [];
@@ -492,6 +547,22 @@ class AdminPortalService extends BaseService
                     $actor,
                     (string) $data['banner_upload_token'],
                     fn ($upload): string => $this->mediaKeys->brandBanner($saved->id, $upload->extension),
+                    $promotions,
+                );
+            }
+            if (isset($data['mobile_banner_upload_token'])) {
+                $updates['mobile_banner_image'] = $this->media->promoteOwned(
+                    $actor,
+                    (string) $data['mobile_banner_upload_token'],
+                    fn ($upload): string => $this->mediaKeys->brandMobileBanner($saved->id, $upload->extension),
+                    $promotions,
+                );
+            }
+            if (isset($data['supporting_upload_token'])) {
+                $updates['supporting_image'] = $this->media->promoteOwned(
+                    $actor,
+                    (string) $data['supporting_upload_token'],
+                    fn ($upload): string => $this->mediaKeys->brandSupportingImage($saved->id, $upload->extension),
                     $promotions,
                 );
             }

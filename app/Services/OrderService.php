@@ -8,6 +8,7 @@ use App\Enums\PaymentMethod;
 use App\Enums\PaymentStatus;
 use App\Events\OrderPlaced;
 use App\Events\OrderStatusUpdated;
+use App\Models\Brand;
 use App\Models\Cart;
 use App\Models\CartItem;
 use App\Models\Order;
@@ -163,11 +164,16 @@ class OrderService extends BaseService
                     );
                 }
 
-                if (! $item->productVariant->product->is_active) {
+                if ($item->productVariant->product->trashed() || ! $item->productVariant->product->is_active) {
                     $this->checkoutError(
                         'cart',
                         "Sản phẩm {$item->productVariant->product->name} đã ngừng bán",
                     );
+                }
+
+                $brand = Brand::query()->whereKey($item->productVariant->product->brand_id)->lockForUpdate()->first();
+                if ($brand === null || $brand->status !== Brand::STATUS_PUBLISHED) {
+                    $this->checkoutError('cart', 'Thương hiệu tạm ngừng hoạt động; sản phẩm hiện không thể mua.');
                 }
 
                 $inventory = $this->orders->lockInventory($cart->branch_id, $item->product_variant_id);
@@ -320,6 +326,11 @@ class OrderService extends BaseService
     {
         if ($cart->items->isEmpty()) {
             $this->checkoutError('cart', 'Giỏ hàng đang trống');
+        }
+
+        if ($cart->items->contains(fn ($item) => $item->productVariant->product?->brand?->status !== Brand::STATUS_PUBLISHED
+            || $item->productVariant->product?->brand?->trashed())) {
+            $this->checkoutError('cart', 'Thương hiệu tạm ngừng hoạt động; sản phẩm hiện không thể mua.');
         }
 
         if ($cart->branch_id === null || $cart->branch === null) {

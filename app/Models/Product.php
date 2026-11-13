@@ -44,7 +44,18 @@ class Product extends Model
             'source_variant_groups' => 'array',
             'external_rating' => 'decimal:2',
             'external_review_count' => 'integer',
+            'availability_changed_at' => 'datetime',
+            'brand_featured_sort_order' => 'integer',
         ];
+    }
+
+    protected static function booted(): void
+    {
+        static::saving(function (self $product): void {
+            if ($product->isDirty('is_active')) {
+                $product->availability_changed_at = $product->is_active ? null : now();
+            }
+        });
     }
 
     /**

@@ -55,6 +55,13 @@ class Promotion extends Model
         return $this->belongsToMany(Branch::class, 'promotion_branches')->withTimestamps();
     }
 
+    /** @return BelongsToMany<Brand, $this> */
+    public function brands(): BelongsToMany
+    {
+        return $this->belongsToMany(Brand::class, 'brand_promotions')
+            ->withPivot('show_on_storefront')->withTimestamps();
+    }
+
     /**
      * @return HasMany<PromotionUsage, $this>
      */

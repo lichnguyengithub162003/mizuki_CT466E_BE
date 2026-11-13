@@ -33,6 +33,22 @@ class BrandService extends BaseService
         /** @var Brand $brand */
         $brand = $brands->first();
 
+        return $this->loadStorefrontContent($brand);
+    }
+
+    public function loadStorefrontContent(Brand $brand): Brand
+    {
+        $brand->load(['featuredProducts.images' => fn ($query) => $query
+            ->orderByDesc('is_primary')->orderBy('sort_order')->orderBy('id')]);
+        $brand->load(['promotions' => fn ($query) => $query
+            ->wherePivot('show_on_storefront', true)
+            ->where('is_active', true)
+            ->where('applies_to', 'order')
+            ->whereNull('scope')
+            ->whereDoesntHave('branches')
+            ->where('starts_at', '<=', now())
+            ->where(fn ($query) => $query->whereNull('ends_at')->orWhere('ends_at', '>=', now()))]);
+
         return $brand;
     }
 

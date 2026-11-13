@@ -327,10 +327,22 @@ class AdminPortalRepository
     /** @param array<string, mixed> $filters @return LengthAwarePaginator<int, Brand> */
     public function brands(array $filters): LengthAwarePaginator
     {
-        return Brand::query()->withCount('products')
-            ->when(filled($filters['search'] ?? null), fn (Builder $query) => $query->where('name', 'like', '%'.trim((string) $filters['search']).'%'))
-            ->when(array_key_exists('is_active', $filters), fn (Builder $query) => $query->where('is_active', (bool) $filters['is_active']))
-            ->orderBy('name')->paginate((int) ($filters['per_page'] ?? 15));
+        $query = Brand::query()->withCount('products')
+            ->when(filled($filters['search'] ?? null), function (Builder $query) use ($filters): void {
+                $term = trim((string) $filters['search']);
+                $query->where(fn (Builder $query) => $query->where('name', 'like', "%{$term}%")
+                    ->orWhere('slug', 'like', "%{$term}%")
+                    ->when(ctype_digit($term), fn (Builder $query) => $query->orWhere('brands.id', (int) $term)));
+            })
+            ->when(isset($filters['status']), fn (Builder $query) => $query->where('status', $filters['status']))
+            ->when(isset($filters['origin_country']), fn (Builder $query) => $query->where('origin_country', $filters['origin_country']))
+            ->when(isset($filters['product_count_min']), fn (Builder $query) => $query->has('products', '>=', (int) $filters['product_count_min']))
+            ->when(isset($filters['product_count_max']), fn (Builder $query) => $query->has('products', '<=', (int) $filters['product_count_max']));
+
+        $sort = ($filters['sort'] ?? 'name') === 'product_count' ? 'products_count' : ($filters['sort'] ?? 'name');
+
+        return $query->orderBy($sort, $filters['direction'] ?? 'asc')->orderBy('brands.id')
+            ->paginate((int) ($filters['per_page'] ?? 20));
     }
 
     public function brand(int $id): ?Brand

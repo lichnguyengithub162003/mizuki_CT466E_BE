@@ -43,6 +43,8 @@ class CartResource extends JsonResource
                     'available_quantity' => $item->available_quantity,
                     'total_system_available_quantity' => $item->total_system_available_quantity,
                     'stock_warning' => $item->stock_warning,
+                    'is_available' => (bool) $item->is_available,
+                    'unavailable_reason' => $item->unavailable_reason,
                 ])
                 ->values()
                 ->all(),

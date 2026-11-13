@@ -27,6 +27,7 @@ class ProductResource extends JsonResource
             'origin_country' => $this->origin_country,
             'is_active' => (bool) $this->is_active,
             'is_featured' => (bool) $this->is_featured,
+            'brand_featured_sort_order' => $this->brand_featured_sort_order,
             'image_url' => $this->mediaUrl($image?->image_url),
             'source' => $this->source,
             'external_id' => $this->external_id,

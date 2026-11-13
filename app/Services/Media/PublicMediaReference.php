@@ -6,9 +6,9 @@ use InvalidArgumentException;
 
 final class PublicMediaReference
 {
-    private const LOCAL_PATTERN = '~^public/(?<path>(?:(?:products/\d+/(?:gallery|variants/\d+)|brands/\d+/(?:logo|banner)|categories/\d+|users/\d+/avatar)|system/smoke)/[0-9a-f-]{36})\.(?:jpg|png|webp)$~i';
+    private const LOCAL_PATTERN = '~^public/(?<path>(?:(?:products/\d+/(?:gallery|variants/\d+)|brands/\d+/(?:logo|banner|mobile-banner|supporting)|categories/\d+|users/\d+/avatar)|system/smoke)/[0-9a-f-]{36})\.(?:jpg|png|webp)$~i';
 
-    private const CLOUDINARY_PATTERN = '~^cloudinary:(?<public_id>mizuki/(?:(?:products/\d+/(?:gallery|variants/\d+)|brands/\d+/(?:logo|banner)|categories/\d+|users/\d+/avatar)|system/smoke)/[0-9a-f-]{36})$~i';
+    private const CLOUDINARY_PATTERN = '~^cloudinary:(?<public_id>mizuki/(?:(?:products/\d+/(?:gallery|variants/\d+)|brands/\d+/(?:logo|banner|mobile-banner|supporting)|categories/\d+|users/\d+/avatar)|system/smoke)/[0-9a-f-]{36})$~i';
 
     public function cloudinaryFromLocal(string $key): string
     {

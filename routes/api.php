@@ -207,6 +207,38 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::apiResource('categories', AdminCategoryController::class)
             ->only(['store', 'update', 'destroy'])
             ->middleware('role:super_admin');
+        Route::get('brands/trash', [AdminBrandController::class, 'trash'])
+            ->middleware('role:super_admin')->name('brands.trash');
+        Route::get('brands/origin-countries', [AdminBrandController::class, 'originCountries'])
+            ->middleware('role:branch_manager,super_admin')->name('brands.origin-countries');
+        Route::get('brands/promotion-options', [AdminBrandController::class, 'promotionOptions'])
+            ->middleware('role:super_admin')->name('brands.promotion-options');
+        Route::get('brands/{brand}/delete-preview', [AdminBrandController::class, 'deletePreview'])
+            ->whereNumber('brand')->middleware('role:super_admin')->name('brands.delete-preview');
+        Route::post('brands/{brand}/restore', [AdminBrandController::class, 'restore'])
+            ->whereNumber('brand')->middleware('role:super_admin')->name('brands.restore');
+        Route::get('brands/{brand}/events', [AdminBrandController::class, 'events'])
+            ->whereNumber('brand')->middleware('role:super_admin')->name('brands.events');
+        Route::patch('brands/{brand}/featured-products/{product}', [AdminBrandController::class, 'featuredProduct'])
+            ->whereNumber(['brand', 'product'])->middleware('role:super_admin')->name('brands.featured-products.update');
+        Route::get('brands/{brand}/storefront', [AdminBrandController::class, 'storefront'])
+            ->whereNumber('brand')->middleware('role:super_admin')->name('brands.storefront.show');
+        Route::put('brands/{brand}/storefront/draft', [AdminBrandController::class, 'saveStorefrontDraft'])
+            ->whereNumber('brand')->middleware('role:super_admin')->name('brands.storefront.draft');
+        Route::post('brands/{brand}/storefront/publish', [AdminBrandController::class, 'publishStorefront'])
+            ->whereNumber('brand')->middleware('role:super_admin')->name('brands.storefront.publish');
+        Route::delete('brands/{brand}/storefront/draft', [AdminBrandController::class, 'discardStorefrontDraft'])
+            ->whereNumber('brand')->middleware('role:super_admin')->name('brands.storefront.discard');
+        Route::get('brands/{brand}/promotions', [AdminBrandController::class, 'promotions'])
+            ->whereNumber('brand')->middleware('role:super_admin')->name('brands.promotions.index');
+        Route::put('brands/{brand}/promotions/{promotion}', [AdminBrandController::class, 'associatePromotion'])
+            ->whereNumber(['brand', 'promotion'])->middleware('role:super_admin')->name('brands.promotions.attach');
+        Route::delete('brands/{brand}/promotions/{promotion}', [AdminBrandController::class, 'dissociatePromotion'])
+            ->whereNumber(['brand', 'promotion'])->middleware('role:super_admin')->name('brands.promotions.detach');
+        Route::apiResource('brands', AdminBrandController::class)->only(['index', 'show'])
+            ->middleware('role:branch_manager,super_admin');
+        Route::apiResource('brands', AdminBrandController::class)->only(['store', 'update', 'destroy'])
+            ->middleware('role:super_admin');
         Route::middleware('role:branch_manager,super_admin')->group(function (): void {
             Route::get('dashboard', AdminDashboardController::class)->name('dashboard');
 
@@ -215,7 +247,6 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
                 ->whereNumber('customer')->name('customers.show');
 
             Route::apiResource('products', AdminProductController::class)->except('destroy');
-            Route::apiResource('brands', AdminBrandController::class)->except('destroy');
 
             Route::get('inventory', [AdminInventoryController::class, 'index'])->name('inventory.index');
             Route::get('inventory/{inventory}/transactions', [AdminInventoryController::class, 'transactions'])

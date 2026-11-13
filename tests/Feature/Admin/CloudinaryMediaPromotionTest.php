@@ -11,6 +11,8 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 
+require_once __DIR__.'/../../Support/PortalStaffSession.php';
+
 uses(RefreshDatabase::class);
 
 beforeEach(function (): void {
@@ -34,7 +36,7 @@ function cloudinaryStagingImage(string $name): UploadedFile
 
 function cloudinaryStageImage(object $test, User $admin, string $name): string
 {
-    return (string) $test->actingAs($admin)->post(
+    return (string) actingAsPortalUser($test, $admin)->post(
         '/api/v1/admin/media/images',
         ['image' => cloudinaryStagingImage($name)],
         ['Accept' => 'application/json'],
@@ -61,7 +63,7 @@ test('staged image promotes to a canonical cloudinary reference and stores provi
     });
     app()->instance(CloudinaryClientContract::class, $client);
 
-    $response = $this->actingAs($admin)->postJson('/api/v1/admin/categories', [
+    $response = actingAsPortalUser($this, $admin)->postJson('/api/v1/admin/categories', [
         'name' => 'Cloud category',
         'slug' => 'cloud-category',
         'image_upload_token' => $token,
@@ -94,7 +96,7 @@ test('provider upload failure rolls back entity and leaves no saved final refere
     $client->shouldReceive('destroy')->once()->andReturn(['result' => 'not found']);
     app()->instance(CloudinaryClientContract::class, $client);
 
-    $this->actingAs($admin)->postJson('/api/v1/admin/categories', [
+    actingAsPortalUser($this, $admin)->postJson('/api/v1/admin/categories', [
         'name' => 'Must rollback',
         'slug' => 'cloudinary-must-rollback',
         'image_upload_token' => $token,
@@ -125,7 +127,7 @@ test('replacement deletes an unreferenced owned cloudinary asset only after comm
     });
     app()->instance(CloudinaryClientContract::class, $client);
 
-    $created = $this->actingAs($admin)->postJson('/api/v1/admin/brands', [
+    $created = actingAsPortalUser($this, $admin)->postJson('/api/v1/admin/brands', [
         'name' => 'Cloud brand',
         'slug' => 'cloud-brand',
         'logo_upload_token' => $firstToken,
@@ -139,4 +141,45 @@ test('replacement deletes an unreferenced owned cloudinary asset only after comm
 
     expect($brand->refresh()->logo_url)->not->toBe($oldReference)
         ->and($destroyed)->toBe([substr($oldReference, strlen('cloudinary:'))]);
+});
+
+test('Brand storefront draft promotes mobile and supporting assets without changing published media until publish', function (): void {
+    $admin = User::factory()->create(['role' => UserRole::SuperAdmin]);
+    $brand = Brand::query()->create(['name' => 'Draft media brand', 'slug' => 'draft-media-brand']);
+    $mobileToken = cloudinaryStageImage($this, $admin, 'mobile.png');
+    $supportToken = cloudinaryStageImage($this, $admin, 'support.png');
+    $client = Mockery::mock(CloudinaryClientContract::class);
+    $client->shouldReceive('upload')->twice()->andReturnUsing(function ($contents, array $options): array {
+        expect($options['public_id'])->toMatch('~^mizuki/brands/\d+/(?:mobile-banner|supporting)/[0-9a-f-]{36}$~');
+
+        return ['public_id' => $options['public_id'], 'resource_type' => 'image', 'format' => 'png'];
+    });
+    $client->shouldNotReceive('destroy');
+    app()->instance(CloudinaryClientContract::class, $client);
+
+    $layout = ['preset' => 'gallery', 'intro' => 'Bản nháp', 'sections' => ['story', 'featured']];
+    $response = $this->actingAs($admin)->putJson("/api/v1/admin/brands/{$brand->id}/storefront/draft", [
+        ...$layout,
+        'mobile_banner_upload_token' => $mobileToken,
+        'supporting_image_upload_token' => $supportToken,
+    ])->assertOk();
+    $draft = $brand->refresh()->storefront_draft;
+    expect($draft['assets']['mobile_banner'])->toStartWith("cloudinary:mizuki/brands/{$brand->id}/mobile-banner/")
+        ->and($draft['assets']['supporting_image'])->toStartWith("cloudinary:mizuki/brands/{$brand->id}/supporting/")
+        ->and($response->json('data.draft.assets.mobile_banner'))->toStartWith('https://res.cloudinary.com/demo-cloud/');
+    $this->getJson("/api/v1/admin/brands/{$brand->id}/storefront?config_only=1")->assertOk()
+        ->assertJsonPath('data.draft.preset', 'gallery')
+        ->assertJsonPath('data.draft.assets.mobile_banner', $response->json('data.draft.assets.mobile_banner'));
+    $this->getJson('/api/v1/brands/draft-media-brand')->assertOk()->assertJsonPath('data.storefront', null);
+
+    $this->postJson("/api/v1/admin/brands/{$brand->id}/storefront/publish")->assertOk();
+    $this->getJson('/api/v1/brands/draft-media-brand')->assertOk()
+        ->assertJsonPath('data.storefront.preset', 'gallery')
+        ->assertJsonPath('data.storefront.assets.mobile_banner', $response->json('data.draft.assets.mobile_banner'));
+    $this->putJson("/api/v1/admin/brands/{$brand->id}/storefront/draft", [
+        'preset' => 'editorial', 'intro' => 'Chưa công khai', 'sections' => ['story'],
+    ])->assertOk();
+    $this->deleteJson("/api/v1/admin/brands/{$brand->id}/storefront/draft")->assertOk();
+    $this->getJson('/api/v1/brands/draft-media-brand')->assertOk()
+        ->assertJsonPath('data.storefront.preset', 'gallery');
 });

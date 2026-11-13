@@ -27,7 +27,8 @@ class CartItemRepository extends BaseRepository
         return $this->variants->newQuery()
             ->whereKey($variantId)
             ->where('is_active', true)
-            ->whereHas('product', fn (Builder $productQuery): Builder => $productQuery->where('is_active', true))
+            ->whereHas('product', fn (Builder $productQuery): Builder => $productQuery->where('is_active', true)
+                ->whereHas('brand', fn (Builder $brandQuery): Builder => $brandQuery->where('status', 'published')))
             ->first();
     }
 

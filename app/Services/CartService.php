@@ -4,7 +4,6 @@ namespace App\Services;
 
 use App\Models\BranchInventory;
 use App\Models\Cart;
-use App\Models\CartItem;
 use App\Models\ProductVariant;
 use App\Models\Promotion;
 use App\Models\User;
@@ -18,8 +17,7 @@ class CartService extends BaseService
     public function __construct(
         private readonly CartRepository $carts,
         private readonly CartItemRepository $items,
-    ) {
-    }
+    ) {}
 
     public function getForUser(User $user): Cart
     {
@@ -158,18 +156,29 @@ class CartService extends BaseService
                     ->where('branch_id', $cart->branch_id)
                     ->sum(fn (BranchInventory $inventory): int => $this->availableQuantity($inventory));
             $subtotal = $effectivePrice * $item->quantity;
+            $product = $variant->product;
+            $brand = $product?->brand;
+            $unavailableReason = $product === null || $product->trashed() || ! $product->is_active
+                ? 'Sản phẩm hiện không còn được bán.'
+                : ($brand === null || $brand->trashed() || $brand->status !== 'published'
+                    ? 'Thương hiệu tạm ngừng hoạt động; sản phẩm hiện không thể mua.'
+                    : (! $variant->is_active ? 'Biến thể sản phẩm hiện không còn được bán.' : null));
 
             $item->setAttribute('effective_price', $effectivePrice);
             $item->setAttribute('subtotal', $subtotal);
-            $item->setAttribute('available_quantity', $availableForCart);
+            $item->setAttribute('available_quantity', $unavailableReason === null ? $availableForCart : 0);
             $item->setAttribute('total_system_available_quantity', $totalSystemAvailable);
+            $item->setAttribute('is_available', $unavailableReason === null);
+            $item->setAttribute('unavailable_reason', $unavailableReason);
             $item->setAttribute(
                 'stock_warning',
-                $cart->branch_id === null ? $totalSystemAvailable <= 0 : $item->quantity > $availableForCart,
+                $unavailableReason !== null || ($cart->branch_id === null ? $totalSystemAvailable <= 0 : $item->quantity > $availableForCart),
             );
 
             $totalQuantity += $item->quantity;
-            $totalAmount += $subtotal;
+            if ($unavailableReason === null) {
+                $totalAmount += $subtotal;
+            }
         }
 
         $cart->setAttribute('total_quantity', $totalQuantity);
@@ -190,7 +199,7 @@ class CartService extends BaseService
     }
 
     /**
-     * @param Collection<int, BranchInventory> $inventories
+     * @param  Collection<int, BranchInventory>  $inventories
      */
     private function totalAvailableQuantity(Collection $inventories): int
     {

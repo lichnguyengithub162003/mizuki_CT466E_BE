@@ -25,7 +25,7 @@ class ProductAvailabilityResolver
         );
 
         return [
-            'available' => $product->is_active && $availableQuantity > 0,
+            'available' => $product->is_active && $product->brand?->status === 'published' && $availableQuantity > 0,
             'available_quantity' => $availableQuantity,
             'stock_state' => $this->stockState($product, $availableQuantity),
         ];
@@ -33,7 +33,7 @@ class ProductAvailabilityResolver
 
     private function stockState(Product $product, int $availableQuantity): string
     {
-        if (! $product->is_active) {
+        if (! $product->is_active || $product->brand?->status !== 'published') {
             return 'discontinued';
         }
 

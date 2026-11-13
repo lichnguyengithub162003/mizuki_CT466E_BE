@@ -8,6 +8,7 @@ use App\Enums\PaymentStatus;
 use App\Http\Resources\Concerns\SerializesMedia;
 use App\Models\OrderItem;
 use App\Models\ProductImage;
+use App\Support\OrderBrandAttention;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Support\Collection;
@@ -101,6 +102,9 @@ class OrderResource extends JsonResource
             'discount_amount' => $this->discount_amount,
             'shipping_fee' => $this->shipping_fee,
             'total_amount' => $this->total_amount,
+            'brand_attention' => $request->routeIs('api.v1.admin.orders.show')
+                ? app(OrderBrandAttention::class)->forOrder($this->resource)
+                : null,
             'note' => $this->note,
             'cancellation' => $this->cancellation_reason === null ? null : [
                 'reason_type' => $this->cancellation_reason_type,

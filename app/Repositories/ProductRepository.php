@@ -60,6 +60,7 @@ class ProductRepository extends BaseRepository
                     ->whereColumn('sale_price', '<', 'price'),
             ])
             ->where('products.is_active', true)
+            ->whereHas('brand', fn (Builder $brand): Builder => $brand->where('status', 'published'))
             ->whereHas('variants', fn (Builder $query): Builder => $query->where('is_active', true));
 
         if ($categoryIds !== []) {
@@ -117,6 +118,7 @@ class ProductRepository extends BaseRepository
                     ->orderBy('sort_order'),
             ])
             ->where('products.is_active', true)
+            ->whereHas('brand', fn (Builder $brand): Builder => $brand->where('status', 'published'))
             ->whereHas('variants', fn (Builder $variantQuery): Builder => $variantQuery->where('is_active', true));
 
         $this->applyKeywordFilter($query, $keyword);
@@ -139,6 +141,7 @@ class ProductRepository extends BaseRepository
                 }
             })
             ->where('is_active', true)
+            ->whereHas('brand', fn (Builder $brand): Builder => $brand->where('status', 'published'))
             ->with([
                 'category:id,name,slug,parent_id',
                 'category.parent:id,name,slug,parent_id',

@@ -65,6 +65,16 @@ final class MediaKeyGenerator
         return $this->entityKey("public/brands/{$this->id($brandId)}/banner", $extension);
     }
 
+    public function brandMobileBanner(int $brandId, string $extension): string
+    {
+        return $this->entityKey("public/brands/{$this->id($brandId)}/mobile-banner", $extension);
+    }
+
+    public function brandSupportingImage(int $brandId, string $extension): string
+    {
+        return $this->entityKey("public/brands/{$this->id($brandId)}/supporting", $extension);
+    }
+
     public function category(int $categoryId, string $extension): string
     {
         return $this->entityKey("public/categories/{$this->id($categoryId)}", $extension);

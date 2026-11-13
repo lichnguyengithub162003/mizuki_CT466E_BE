@@ -1,9 +1,9 @@
 <?php
 
 use App\Enums\UserRole;
-use App\Models\Brand;
 use App\Models\Branch;
 use App\Models\BranchInventory;
+use App\Models\Brand;
 use App\Models\Cart;
 use App\Models\CartItem;
 use App\Models\Category;
@@ -116,6 +116,35 @@ test('a customer can add a new product variant to an empty cart', function (): v
         ->assertJsonPath('data.total_quantity', 2)
         ->assertJsonPath('data.total_amount', 300_000)
         ->assertJsonPath('message', 'Đã thêm vào giỏ hàng!');
+});
+
+test('a hidden brand keeps its cart item removable but excludes it from payable totals', function (): void {
+    $user = User::factory()->create(['role' => UserRole::Customer]);
+    $catalog = createCartProduct();
+    $this->actingAs($user);
+
+    $this->postJson('/api/v1/customer/cart/items', [
+        'product_variant_id' => $catalog['variant']->id,
+        'quantity' => 2,
+    ])->assertOk()->assertJsonPath('data.total_amount', 300_000);
+
+    $catalog['product']->brand->update(['status' => Brand::STATUS_HIDDEN]);
+
+    $cart = $this->getJson('/api/v1/customer/cart')
+        ->assertOk()
+        ->assertJsonPath('data.items.0.is_available', false)
+        ->assertJsonPath('data.total_amount', 0)
+        ->assertJsonPath('data.total_after_discount', 0)
+        ->assertJsonCount(1, 'data.items');
+    $cart->assertJsonPath('data.items.0.unavailable_reason', 'Thương hiệu tạm ngừng hoạt động; sản phẩm hiện không thể mua.');
+    $this->postJson('/api/v1/customer/cart/items', [
+        'product_variant_id' => $catalog['variant']->id,
+        'quantity' => 1,
+    ])->assertUnprocessable();
+
+    $itemId = $cart->json('data.items.0.id');
+    $this->deleteJson("/api/v1/customer/cart/items/{$itemId}")
+        ->assertOk()->assertJsonCount(0, 'data.items');
 });
 
 test('adding the same variant again increases quantity without a duplicate row', function (): void {

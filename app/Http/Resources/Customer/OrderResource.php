@@ -9,6 +9,7 @@ use App\Models\ProductImage;
 use App\Models\Review;
 use App\Services\Import\ProductImageImportService;
 use App\Support\Customer\OrderAvailableActions;
+use App\Support\OrderBrandAttention;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Support\Collection;
@@ -133,6 +134,9 @@ class OrderResource extends JsonResource
             ],
             'refund' => $refund === null ? null : (new RefundResource($refund))->resolve($request),
             'available_actions' => OrderAvailableActions::for($this->resource),
+            'brand_attention' => $request->routeIs('api.v1.customer.orders.show')
+                ? app(OrderBrandAttention::class)->forOrder($this->resource)
+                : null,
             'placed_at' => $this->placed_at?->toISOString(),
             'cancelled_at' => $this->cancelled_at?->toISOString(),
             'created_at' => $this->created_at?->toISOString(),

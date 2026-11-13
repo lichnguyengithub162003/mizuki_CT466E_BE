@@ -3,6 +3,7 @@
 use App\Services\Media\CloudinaryClientContract;
 use App\Services\Media\CloudinaryPublicMediaService;
 use App\Services\Media\LocalPublicMediaService;
+use App\Services\Media\MediaKeyGenerator;
 use App\Services\Media\PublicMediaServiceContract;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -89,6 +90,21 @@ test('cloudinary delivery URL is pure secure optimized and unresized', function 
         ->toBe('https://res.cloudinary.com/demo-cloud/image/upload/f_auto/q_auto/mizuki/brands/7/logo/550e8400-e29b-41d4-a716-446655440000')
         ->not->toContain('w_')
         ->not->toContain('h_');
+});
+
+test('Brand storefront media keys are accepted by Cloudinary without relaxing ownership', function (): void {
+    $keys = app(MediaKeyGenerator::class);
+    $service = app(CloudinaryPublicMediaService::class);
+    $uuid = '550e8400-e29b-41d4-a716-446655440000';
+
+    foreach (['brandBanner' => 'banner', 'brandMobileBanner' => 'mobile-banner', 'brandSupportingImage' => 'supporting'] as $method => $directory) {
+        $key = $keys->{$method}(207, 'png');
+        expect($service->canonicalReference($key))
+            ->toMatch("~^cloudinary:mizuki/brands/207/{$directory}/[0-9a-f-]{36}$~");
+    }
+
+    expect(fn () => $service->canonicalReference("public/brands/207/unowned/{$uuid}.png"))
+        ->toThrow(InvalidArgumentException::class);
 });
 
 test('every fixed rendition preset produces the expected pure delivery transformation', function (): void {
