@@ -17,11 +17,13 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
+require_once __DIR__.'/../../Support/PortalStaffSession.php';
 uses(RefreshDatabase::class);
 
 beforeEach(function (): void {
     Storage::fake('public');
     Storage::fake('local');
+    config()->set('media.public_driver', 'local');
     config()->set('media.public_disk', 'public');
     config()->set('media.private_disk', 'local');
 });
@@ -36,7 +38,7 @@ function stagingPng(string $name = 'image.png'): UploadedFile
 
 function stageImageFor(object $test, User $actor, string $name = 'image.png'): string
 {
-    return (string) $test->actingAs($actor)->post(
+    return (string) actingAsPortalUser($test, $actor)->post(
         '/api/v1/admin/media/images',
         ['image' => stagingPng($name)],
         ['Accept' => 'application/json'],
@@ -63,7 +65,7 @@ test('staging upload is private, owned, metadata backed, and previewed through a
     config()->set('media.upload_staging_ttl_hours', 2);
     $admin = User::factory()->create(['role' => UserRole::SuperAdmin]);
 
-    $response = $this->actingAs($admin)->post(
+    $response = actingAsPortalUser($this, $admin)->post(
         '/api/v1/admin/media/images',
         ['image' => stagingPng()],
         ['Accept' => 'application/json'],
@@ -89,7 +91,7 @@ test('staging upload is private, owned, metadata backed, and previewed through a
     $this->get("/api/v1/admin/media/uploads/{$upload->upload_token}/preview")->assertForbidden();
 
     $otherAdmin = User::factory()->create(['role' => UserRole::SuperAdmin]);
-    $this->actingAs($otherAdmin)->get($response->json('data.preview_url'))->assertNotFound();
+    actingAsPortalUser($this, $otherAdmin)->get($response->json('data.preview_url'))->assertNotFound();
 });
 
 test('staging upload and delete endpoints enforce admin roles and strict owner idempotency', function (): void {
@@ -98,12 +100,12 @@ test('staging upload and delete endpoints enforce admin roles and strict owner i
     $technician = User::factory()->create(['role' => UserRole::Technician]);
 
     $this->postJson('/api/v1/admin/media/images')->assertUnauthorized();
-    $this->actingAs($technician)->post('/api/v1/admin/media/images', ['image' => stagingPng()])->assertForbidden();
+    actingAsPortalUser($this, $technician)->post('/api/v1/admin/media/images', ['image' => stagingPng()])->assertForbidden();
 
     $token = stageImageFor($this, $owner);
     $upload = MediaUpload::query()->where('upload_token', $token)->firstOrFail();
-    $this->actingAs($other)->deleteJson("/api/v1/admin/media/uploads/{$token}")->assertNotFound();
-    $this->actingAs($owner)->deleteJson("/api/v1/admin/media/uploads/{$token}")
+    actingAsPortalUser($this, $other)->deleteJson("/api/v1/admin/media/uploads/{$token}")->assertNotFound();
+    actingAsPortalUser($this, $owner)->deleteJson("/api/v1/admin/media/uploads/{$token}")
         ->assertOk()->assertJsonPath('data.status', 'deleted');
     Storage::disk('local')->assertMissing($upload->staging_key);
     $this->deleteJson("/api/v1/admin/media/uploads/{$token}")
@@ -116,14 +118,14 @@ test('only a fresh owner token can promote and raw owned keys cannot bypass owne
     $other = User::factory()->create(['role' => UserRole::SuperAdmin]);
     $otherToken = stageImageFor($this, $owner, 'other.png');
 
-    $this->actingAs($other)->postJson('/api/v1/admin/categories', [
+    actingAsPortalUser($this, $other)->postJson('/api/v1/admin/categories', [
         'name' => 'Other token category', 'slug' => 'other-token-category',
         'image_upload_token' => $otherToken,
     ])->assertUnprocessable();
 
     $expiredToken = stageImageFor($this, $owner, 'expired.png');
     MediaUpload::query()->where('upload_token', $expiredToken)->update(['expires_at' => now()->subMinute()]);
-    $this->actingAs($owner)->postJson('/api/v1/admin/categories', [
+    actingAsPortalUser($this, $owner)->postJson('/api/v1/admin/categories', [
         'name' => 'Expired token category', 'slug' => 'expired-token-category',
         'image_upload_token' => $expiredToken,
     ])->assertUnprocessable();
@@ -131,7 +133,7 @@ test('only a fresh owner token can promote and raw owned keys cannot bypass owne
     $missingToken = stageImageFor($this, $owner, 'missing.png');
     $missingUpload = MediaUpload::query()->where('upload_token', $missingToken)->firstOrFail();
     Storage::disk('local')->delete($missingUpload->staging_key);
-    $this->actingAs($owner)->postJson('/api/v1/admin/categories', [
+    actingAsPortalUser($this, $owner)->postJson('/api/v1/admin/categories', [
         'name' => 'Missing object category', 'slug' => 'missing-object-category',
         'image_upload_token' => $missingToken,
     ])->assertUnprocessable();
@@ -160,7 +162,7 @@ test('only a fresh owner token can promote and raw owned keys cannot bypass owne
 test('replacement cleanup retains a canonical object until its last database reference is removed', function (): void {
     $admin = User::factory()->create(['role' => UserRole::SuperAdmin]);
     $token = stageImageFor($this, $admin, 'shared.png');
-    $firstResponse = $this->actingAs($admin)->postJson('/api/v1/admin/brands', [
+    $firstResponse = actingAsPortalUser($this, $admin)->postJson('/api/v1/admin/brands', [
         'name' => 'Shared first', 'slug' => 'shared-first', 'logo_upload_token' => $token,
     ])->assertCreated();
     $first = Brand::query()->findOrFail($firstResponse->json('data.id'));
@@ -189,7 +191,7 @@ test('product supports multiple gallery and variant tokens and safely replaces o
     $galleryToken = stageImageFor($this, $admin, 'gallery.png');
     $variantToken = stageImageFor($this, $admin, 'variant.png');
 
-    $response = $this->actingAs($admin)->postJson('/api/v1/admin/products', [
+    $response = actingAsPortalUser($this, $admin)->postJson('/api/v1/admin/products', [
         'category_id' => $category->id,
         'brand_id' => $brand->id,
         'name' => 'Staged product',
@@ -237,7 +239,7 @@ test('brand logo banner category and admin-managed avatars promote to entity-spe
     $branch = stagingBranch();
     $logo = stageImageFor($this, $admin, 'logo.png');
     $banner = stageImageFor($this, $admin, 'banner.png');
-    $brandResponse = $this->actingAs($admin)->postJson('/api/v1/admin/brands', [
+    $brandResponse = actingAsPortalUser($this, $admin)->postJson('/api/v1/admin/brands', [
         'name' => 'Staged brand', 'slug' => 'staged-brand',
         'logo_upload_token' => $logo, 'banner_upload_token' => $banner,
     ])->assertCreated();
@@ -313,7 +315,7 @@ test('brand logo banner category and admin-managed avatars promote to entity-spe
     Storage::disk('public')->assertMissing($oldCustomerAvatar);
 });
 
-test('a post-promotion product failure rolls back entity state and cleans promoted objects', function (): void {
+test('foreign variant image association is rejected before promotion and rolls back product state', function (): void {
     $admin = User::factory()->create(['role' => UserRole::SuperAdmin]);
     $category = Category::query()->create(['name' => 'Rollback', 'slug' => 'rollback-category']);
     $brand = Brand::query()->create(['name' => 'Rollback', 'slug' => 'rollback-brand']);
@@ -327,7 +329,7 @@ test('a post-promotion product failure rolls back entity state and cleans promot
     ]);
     $token = stageImageFor($this, $admin, 'rollback.png');
 
-    $this->actingAs($admin)->postJson('/api/v1/admin/products', [
+    actingAsPortalUser($this, $admin)->postJson('/api/v1/admin/products', [
         'category_id' => $category->id, 'brand_id' => $brand->id,
         'name' => 'Must rollback', 'slug' => 'must-rollback',
         'variants' => [['name' => 'Own', 'sku' => 'OWN-VARIANT', 'price' => 10_000, 'weight' => 10]],
@@ -336,7 +338,7 @@ test('a post-promotion product failure rolls back entity state and cleans promot
 
     $upload = MediaUpload::query()->where('upload_token', $token)->firstOrFail();
     expect(Product::query()->where('slug', 'must-rollback')->exists())->toBeFalse()
-        ->and($upload->status)->toBe(MediaUploadStatus::Deleted)
+        ->and($upload->status)->toBe(MediaUploadStatus::Staged)
         ->and(Storage::disk('public')->allFiles())->toBe([]);
 });
 
@@ -363,7 +365,7 @@ test('a storage promotion failure rolls back the entity and leaves no claimed fi
     $this->app->instance(StagingMediaStorageContract::class, $staging);
     $this->app->instance(PublicMediaServiceContract::class, $publicMedia);
 
-    $this->actingAs($admin)->postJson('/api/v1/admin/categories', [
+    actingAsPortalUser($this, $admin)->postJson('/api/v1/admin/categories', [
         'name' => 'Failed promotion', 'slug' => 'failed-promotion',
         'image_upload_token' => $token,
     ])->assertInternalServerError();
@@ -378,7 +380,7 @@ test('cleanup command expires abandoned staging while retaining fresh and promot
     $freshToken = stageImageFor($this, $admin, 'fresh.png');
     $promotedToken = stageImageFor($this, $admin, 'promoted.png');
     MediaUpload::query()->where('upload_token', $expiredToken)->update(['expires_at' => now()->subMinute()]);
-    $this->actingAs($admin)->postJson('/api/v1/admin/categories', [
+    actingAsPortalUser($this, $admin)->postJson('/api/v1/admin/categories', [
         'name' => 'Promoted', 'slug' => 'promoted-category', 'image_upload_token' => $promotedToken,
     ])->assertCreated();
     $expired = MediaUpload::query()->where('upload_token', $expiredToken)->firstOrFail();

@@ -18,7 +18,7 @@ class ProductListResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
-        $defaultVariant = $this->variants
+        $defaultVariant = $this->variants->firstWhere('id', $this->representative_variant_id) ?? $this->variants
             ->sortBy(fn (ProductVariant $variant): int => $this->effectivePrice($variant))
             ->first();
         $price = $defaultVariant === null ? (int) $this->minimum_price : $this->effectivePrice($defaultVariant);
@@ -30,11 +30,20 @@ class ProductListResource extends JsonResource
         );
         $primaryImageReference = ($realImages->firstWhere('is_primary', true) ?? $realImages->first())?->image_url
             ?? ProductImageImportService::FALLBACK_URL;
+        if ($this->representative_variant_id) {
+            $primaryImageReference = $realImages->firstWhere('product_variant_id', $this->representative_variant_id)?->image_url ?? $primaryImageReference;
+        }
         $primaryImage = $this->mediaUrl($primaryImageReference);
         $rating = $this->resource->effectiveRating();
         $reviewCount = $this->resource->effectiveReviewCount();
 
+        $campaign = $this->relationLoaded('activeCampaigns') ? $this->activeCampaigns->first() : null;
+
+        $presentations = $this->relationLoaded('presentationCampaigns') ? $this->presentationCampaigns : collect($campaign === null ? [] : [$campaign]);
+
         return [
+            'campaigns' => $presentations->map(fn ($row): array => ['id' => $row->id, 'preset' => $row->preset, 'badge' => $row->badge, 'starts_at' => $row->starts_at->toIso8601String(), 'ends_at' => $row->ends_at->toIso8601String()])->values()->all(),
+            'campaign' => $campaign === null ? null : ['id' => $campaign->id, 'preset' => $campaign->preset, 'badge' => $campaign->badge, 'ends_at' => $campaign->ends_at->toIso8601String()],
             'id' => $this->id,
             'name' => $this->name,
             'slug' => $this->slug,

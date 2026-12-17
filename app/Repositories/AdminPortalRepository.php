@@ -167,12 +167,52 @@ class AdminPortalRepository
     /** @param array<string, mixed> $filters @return LengthAwarePaginator<int, Product> */
     public function products(array $filters): LengthAwarePaginator
     {
-        $query = Product::query()->with(['brand:id,name,slug', 'category:id,name,slug'])
-            ->with(['images' => fn ($query) => $query->orderByDesc('is_primary')->orderBy('sort_order')->orderBy('id')])
-            ->withCount('variants')
-            ->when(filled($filters['search'] ?? null), fn (Builder $query) => $query->where('name', 'like', '%'.trim((string) $filters['search']).'%'))
+        $query = Product::query()->when($filters['trash'] ?? false, fn ($q) => $q->onlyTrashed())->with(['brand:id,name,slug', 'category:id,name,slug'])
+            ->with(['images' => fn ($query) => $query->orderByDesc('is_primary')->orderBy('sort_order')->orderBy('id')->limit(1)])
+            ->withCount('variants')->withMin(['variants as min_price' => fn ($q) => $q->where('is_active', true)], DB::raw('COALESCE(sale_price, price)'))->withMax(['variants as max_price' => fn ($q) => $q->where('is_active', true)], DB::raw('COALESCE(sale_price, price)'))
+            ->when(filled($filters['search'] ?? null), function (Builder $query) use ($filters): void {
+                $keyword = trim((string) $filters['search']);
+                $term = '%'.$keyword.'%';
+                $legacyId = preg_match('/^PR([0-9]+)$/i', $keyword, $matches) ? (int) $matches[1] : null;
+                $query->where(function ($product) use ($term, $legacyId): void {
+                    $product->where('name', 'like', $term)->orWhere('code', 'like', $term)
+                        ->orWhereHas('variants', fn ($variant) => $variant->where('sku', 'like', $term)->orWhere('barcode', 'like', $term))
+                        ->orWhereHas('brand', fn ($brand) => $brand->where('name', 'like', $term));
+                    if ($legacyId !== null) {
+                        $product->orWhere(fn ($legacy) => $legacy->whereNull('code')->whereKey($legacyId));
+                    }
+                });
+            })
             ->when(isset($filters['brand_id']), fn (Builder $query) => $query->where('brand_id', $filters['brand_id']))
             ->when(array_key_exists('is_active', $filters), fn (Builder $query) => $query->where('is_active', (bool) $filters['is_active']));
+
+        if (isset($filters['status'])) {
+            $status = $filters['status'];
+            $query->where(fn ($q) => $q->where('status', $status)->when($status !== 'draft', fn ($legacy) => $legacy->orWhere(fn ($old) => $old->whereNull('status')->where('is_active', $status === 'published'))));
+        }
+        if (isset($filters['campaign_id'])) {
+            $query->whereHas('campaigns', fn ($campaign) => $campaign->where('product_campaigns.id', (int) $filters['campaign_id']));
+        }
+        if (($filters['missing_image'] ?? false)) {
+            $query->whereDoesntHave('images');
+        }
+        if (($filters['variant_type'] ?? '') === 'simple') {
+            $query->has('variants', '<=', 1);
+        }
+        if (($filters['variant_type'] ?? '') === 'multiple') {
+            $query->has('variants', '>', 1);
+        }
+        if (isset($filters['min_price']) || isset($filters['max_price'])) {
+            $query->whereHas('variants', function ($variant) use ($filters): void {
+                $variant->where('is_active', true);
+                if (isset($filters['min_price'])) {
+                    $variant->whereRaw('COALESCE(sale_price, price) >= ?', [(int) $filters['min_price']]);
+                }
+                if (isset($filters['max_price'])) {
+                    $variant->whereRaw('COALESCE(sale_price, price) <= ?', [(int) $filters['max_price']]);
+                }
+            });
+        }
 
         if (isset($filters['category_id'])) {
             $categoryId = (int) $filters['category_id'];
@@ -189,11 +229,12 @@ class AdminPortalRepository
             }
         }
 
-        if (($filters['sort'] ?? 'newest') === 'name') {
-            $query->orderBy('products.name')->orderBy('products.id');
-        } else {
-            $query->orderByDesc('products.created_at')->orderByDesc('products.id');
-        }
+        $sort = $filters['sort'] ?? 'newest';
+        $field = match ($sort) {
+            'name', 'name_desc' => 'products.name', 'price_asc', 'price_desc' => 'min_price', 'updated' => 'products.updated_at', default => 'products.created_at'
+        };
+        $direction = in_array($sort, ['oldest', 'name', 'price_asc'], true) ? 'asc' : 'desc';
+        $query->orderBy($field, $direction)->orderBy('products.id', $direction);
 
         return $query->paginate((int) ($filters['per_page'] ?? 15));
     }
@@ -201,12 +242,13 @@ class AdminPortalRepository
     public function product(int $id): ?Product
     {
         return Product::query()->whereKey($id)->with([
+            'activeCampaigns', 'presentationCampaigns',
             'brand',
             'category',
             'images' => fn ($query) => $query->orderByDesc('is_primary')->orderBy('sort_order')->orderBy('id'),
             'variants' => fn ($query) => $query->orderBy('sort_order')->orderBy('id'),
             'variants.inventories.branch:id,name',
-        ])->first();
+        ])->withCount('reviews')->withAvg('reviews', 'rating')->first();
     }
 
     /** @param array<string, mixed> $data */

@@ -32,7 +32,7 @@ class ProductRepository extends BaseRepository
         $query = $this->query()
             ->select('products.*')
             ->addSelect(['minimum_price' => $this->minimumPriceSubquery()])
-            ->with([
+            ->with(['activeCampaigns', 'presentationCampaigns',
                 'category:id,name,parent_id',
                 'brand:id,name',
                 'images' => fn (Builder|HasMany $query): Builder|HasMany => $query
@@ -167,6 +167,7 @@ class ProductRepository extends BaseRepository
                 'variants' => function (Builder|HasMany $query): void {
                     $query
                         ->where('is_active', true)
+                        ->orderByRaw('CASE WHEN product_variants.id = (SELECT representative_variant_id FROM products WHERE products.id = product_variants.product_id) THEN 0 ELSE 1 END')
                         ->orderBy('sort_order')
                         ->orderBy('id')
                         ->with([

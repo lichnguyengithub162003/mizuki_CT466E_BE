@@ -31,6 +31,14 @@ class AdminListRequest extends FormRequest
         ];
 
         if ($this->routeIs('api.v1.admin.products.index')) {
+            $rules['campaign_id'] = ['sometimes', 'integer', 'exists:product_campaigns,id'];
+            $rules['status'] = ['sometimes', Rule::in(['draft', 'published', 'unpublished'])];
+            $rules['trash'] = ['sometimes', 'boolean'];
+            $rules['variant_type'] = ['sometimes', Rule::in(['simple', 'multiple'])];
+            $rules['min_price'] = ['sometimes', 'integer', 'min:0'];
+            $rules['max_price'] = ['sometimes', 'integer', 'min:0'];
+            $rules['missing_image'] = ['sometimes', 'boolean'];
+            $rules['sort'] = ['sometimes', Rule::in(['newest', 'oldest', 'name', 'name_desc', 'price_asc', 'price_desc', 'updated'])];
             $rules['category_id'] = [
                 Rule::requiredIf($this->input('category_scope') === 'tree'),
                 'integer',

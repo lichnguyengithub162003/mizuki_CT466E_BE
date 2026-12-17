@@ -103,14 +103,14 @@ test('product detail returns images variants and available branch inventories', 
 
     ProductImage::query()->create([
         'product_id' => $product->id,
-        'image_url' => 'products/secondary.jpg',
+        'image_url' => 'https://example.test/products/secondary.jpg',
         'alt_text' => 'Ảnh phụ',
         'sort_order' => 0,
         'is_primary' => false,
     ]);
     ProductImage::query()->create([
         'product_id' => $product->id,
-        'image_url' => 'products/primary.jpg',
+        'image_url' => 'https://example.test/products/primary.jpg',
         'alt_text' => 'Ảnh chính',
         'sort_order' => 10,
         'is_primary' => true,
@@ -143,7 +143,7 @@ test('product detail returns images variants and available branch inventories', 
         ->assertJsonPath('data.category.parent_id', $parent->id)
         ->assertJsonPath('data.brand.id', $brand->id)
         ->assertJsonCount(2, 'data.images')
-        ->assertJsonPath('data.images.0.image_url', 'products/primary.jpg')
+        ->assertJsonPath('data.images.0.image_url', 'https://example.test/products/primary.jpg')
         ->assertJsonPath('data.images.0.is_primary', true)
         ->assertJsonCount(2, 'data.variants')
         ->assertJsonPath('data.variants.0.attributes.capacity', '50 ml')
@@ -257,8 +257,8 @@ test('product detail calculates effective prices with and without sale prices', 
 
 test('product detail returns complete weighted brand statistics from active products', function (): void {
     $category = createDetailCategory('Brand statistics');
-    $brand = createDetailBrand('DHC');
-    $brand->update(['logo_url' => 'brands/dhc.png', 'follower_count' => 2430]);
+    $brand = createDetailBrand('QA Weighted Brand');
+    $brand->update(['logo_url' => 'https://example.test/brands/dhc.png', 'follower_count' => 2430]);
     $internal = createDetailProduct($category, $brand, 'Internal reviews');
     $internal->update(['external_rating' => 1.0, 'external_review_count' => 99]);
     $external = createDetailProduct($category, $brand, 'External reviews');
@@ -283,9 +283,9 @@ test('product detail returns complete weighted brand statistics from active prod
     $this->getJson("/api/v1/products/{$internal->slug}")
         ->assertOk()
         ->assertJsonPath('data.brand.id', $brand->id)
-        ->assertJsonPath('data.brand.name', 'DHC')
+        ->assertJsonPath('data.brand.name', 'QA Weighted Brand')
         ->assertJsonPath('data.brand.slug', $brand->slug)
-        ->assertJsonPath('data.brand.logo_url', 'brands/dhc.png')
+        ->assertJsonPath('data.brand.logo_url', 'https://example.test/brands/dhc.png')
         ->assertJsonPath('data.brand.active_product_count', 3)
         ->assertJsonPath('data.brand.average_rating', 4.6)
         ->assertJsonPath('data.brand.review_count', 5)

@@ -419,7 +419,7 @@ class AdminPortalService extends BaseService
 
         return $this->mediaMutation(
             function (array &$promotions) use ($actor, $product, $data, $images): Product {
-                if (array_key_exists('category_id', $data)
+                if (isset($data['category_id'])
                     && Category::query()->whereKey($data['category_id'])->lockForUpdate()->first(['id']) === null) {
                     throw ValidationException::withMessages(['category_id' => ['Danh mục không tồn tại hoặc đã bị xóa.']]);
                 }
@@ -459,7 +459,14 @@ class AdminPortalService extends BaseService
                         $image['image_url'] = $existingImage->image_url;
                     }
 
-                    unset($image['id'], $image['upload_token'], $image['variant_index']);
+                    if (isset($image['reuse_image_index'])) {
+                        $reference = $resolved[(int) $image['reuse_image_index']] ?? null;
+                        if ($reference === null) {
+                            throw ValidationException::withMessages(['images' => ['Chỉ có thể dùng lại ảnh đã xử lý trước đó trong cùng lần lưu.']]);
+                        }
+                        $image['image_url'] = $reference['image_url'];
+                    }
+                    unset($image['id'], $image['upload_token'], $image['variant_index'], $image['reuse_image_index']);
                     $image['product_variant_id'] = $variantId;
                     $resolved[$index] = $image;
                 }
@@ -499,6 +506,10 @@ class AdminPortalService extends BaseService
             }
 
             return $variant->id;
+        }
+
+        if (isset($image['product_variant_id']) && ! $product->variants->contains('id', (int) $image['product_variant_id'])) {
+            throw ValidationException::withMessages(['images' => ['Ảnh biến thể không thuộc sản phẩm này.']]);
         }
 
         return isset($image['product_variant_id']) ? (int) $image['product_variant_id'] : null;

@@ -1,9 +1,9 @@
 <?php
 
 use App\Enums\UserRole;
-use App\Models\Brand;
 use App\Models\Branch;
 use App\Models\BranchInventory;
+use App\Models\Brand;
 use App\Models\Cart;
 use App\Models\CartItem;
 use App\Models\Category;
@@ -15,6 +15,8 @@ use App\Models\PromotionUsage;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
+
+require_once __DIR__.'/../../Support/PortalStaffSession.php';
 
 uses(RefreshDatabase::class);
 
@@ -99,7 +101,7 @@ function createCartPromotionContext(bool $selectBranch = true): array
 }
 
 /**
- * @param array<string, mixed> $overrides
+ * @param  array<string, mixed>  $overrides
  */
 function createCartPromotion(Branch $branch, array $overrides = []): Promotion
 {
@@ -303,7 +305,7 @@ test('guests cannot access cart promotion endpoints', function (): void {
 
 test('internal staff cannot access cart promotion endpoints', function (): void {
     $staff = User::factory()->create(['role' => UserRole::Cashier]);
-    $this->actingAs($staff);
+    actingAsPortalUser($this, $staff);
 
     $this->getJson('/api/v1/customer/cart/promotions')->assertForbidden();
     $this->postJson('/api/v1/customer/cart/promotion', ['code' => 'MIZUKI10'])->assertForbidden();

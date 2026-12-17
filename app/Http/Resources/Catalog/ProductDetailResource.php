@@ -109,6 +109,7 @@ class ProductDetailResource extends JsonResource
             'images' => $images,
             'gallery' => $images,
             'variant_groups' => $this->variant_groups ?? [],
+            'default_variant_id' => $this->preferred_variant_id ?? $this->representative_variant_id,
             'variants' => $this->variants
                 ->map(fn (ProductVariant $variant): array => [
                     'id' => $variant->id,

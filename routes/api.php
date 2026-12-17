@@ -299,6 +299,16 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
             Route::get('customers/{customer}', [AdminCustomerController::class, 'show'])
                 ->whereNumber('customer')->name('customers.show');
 
+            Route::post('products/{product}/regroup/preview', [AdminProductController::class, 'regroupPreview'])->whereNumber('product')->name('products.regroup.preview');
+            Route::post('products/{product}/regroup', [AdminProductController::class, 'regroup'])->whereNumber('product')->name('products.regroup.execute');
+            Route::post('products/{product}/content-images', [AdminProductController::class, 'contentImage'])->whereNumber('product')->name('products.content-images');
+            Route::match(['get','post'],'products/{product}/campaigns',[AdminProductController::class,'campaigns'])->whereNumber('product')->name('products.campaigns');
+            Route::get('products/campaign-options',[AdminProductController::class,'campaignOptions'])->name('products.campaign-options');
+            Route::patch('product-campaigns/{campaign}',[AdminProductController::class,'updateCampaign'])->whereNumber('campaign')->name('products.campaign-update');
+            Route::get('products/{product}/events',[AdminProductController::class,'events'])->whereNumber('product')->name('products.events');
+            Route::post('products/{product}/duplicate',[AdminProductController::class,'duplicate'])->whereNumber('product')->name('products.duplicate');
+            Route::post('products/bulk', [AdminProductController::class, 'bulk'])->name('products.bulk');
+            Route::post('products/{product}/lifecycle', [AdminProductController::class, 'lifecycle'])->whereNumber('product')->name('products.lifecycle');
             Route::apiResource('products', AdminProductController::class)->except('destroy');
 
             Route::get('inventory', [AdminInventoryController::class, 'index'])->name('inventory.index');

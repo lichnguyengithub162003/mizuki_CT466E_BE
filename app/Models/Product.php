@@ -5,10 +5,15 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 #[Fillable([
+    'code',
+    'status',
     'source',
     'external_id',
     'source_url',
@@ -38,6 +43,7 @@ class Product extends Model
     protected function casts(): array
     {
         return [
+            'representative_variant_id' => 'integer',
             'is_active' => 'boolean',
             'is_featured' => 'boolean',
             'specifications' => 'array',
@@ -52,6 +58,17 @@ class Product extends Model
     protected static function booted(): void
     {
         static::saving(function (self $product): void {
+            if (! $product->exists && ! $product->code) {
+                $product->code = 'PR'.strtoupper((string) Str::ulid());
+            }
+            if ($product->exists && $product->getOriginal('status') === 'draft' && ! $product->isDirty('status') && $product->isDirty('is_active') && $product->is_active) {
+                throw ValidationException::withMessages(['status' => ['Bản nháp phải được xuất bản qua luồng kiểm tra dữ liệu.']]);
+            }
+            if ($product->isDirty('status') && $product->status !== null) {
+                $product->is_active = $product->status === 'published';
+            } elseif ($product->isDirty('is_active') && $product->status !== null) {
+                $product->status = $product->is_active ? 'published' : 'unpublished';
+            }
             if ($product->isDirty('is_active')) {
                 $product->availability_changed_at = $product->is_active ? null : now();
             }
@@ -87,7 +104,7 @@ class Product extends Model
      */
     public function images(): HasMany
     {
-        return $this->hasMany(ProductImage::class);
+        return $this->hasMany(ProductImage::class)->where('role', 'gallery');
     }
 
     /**
@@ -140,5 +157,20 @@ class Product extends Model
     {
         return "CASE WHEN COALESCE({$reviewAlias}.review_count, 0) > 0 "
             ."THEN COALESCE({$reviewAlias}.average_rating, 0) ELSE COALESCE(products.external_rating, 0) END";
+    }
+
+    public function campaigns(): BelongsToMany
+    {
+        return $this->belongsToMany(ProductCampaign::class, 'product_campaign_items')->orderByDesc('priority')->orderByDesc('product_campaigns.id');
+    }
+
+    public function presentationCampaigns(): BelongsToMany
+    {
+        return $this->campaigns()->where('product_campaigns.is_active', true)->where('placement', 'catalog')->where('ends_at', '>', now());
+    }
+
+    public function activeCampaigns(): BelongsToMany
+    {
+        return $this->campaigns()->where('product_campaigns.is_active', true)->where('placement', 'catalog')->where('starts_at', '<=', now())->where('ends_at', '>', now());
     }
 }

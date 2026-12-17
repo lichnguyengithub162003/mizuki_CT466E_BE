@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources\Admin;
 
+use App\Http\Resources\Catalog\ProductListResource;
 use App\Http\Resources\Concerns\SerializesMedia;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -17,6 +18,17 @@ class ProductResource extends JsonResource
 
         return [
             'id' => $this->id,
+            'representative_variant_id' => $this->representative_variant_id,
+            'presentation' => $this->when($this->relationLoaded('activeCampaigns') && $this->brand !== null && $this->category !== null && $this->variants->contains(fn ($variant) => $variant->is_active && $variant->price > 0), function () use ($request): array {
+                $product = clone $this->resource;
+                $product->setRelation('variants', $this->variants->where('is_active', true)->values());
+                $product->minimum_price = $product->variants->min(fn ($variant) => $variant->sale_price ?? $variant->price) ?? 0;
+
+                return (new ProductListResource($product))->toArray($request);
+            }),
+            'code' => $this->code ?? 'PR'.$this->id,
+            'status' => $this->status ?? ($this->is_active ? 'published' : 'unpublished'),
+            'deleted_at' => $this->deleted_at?->toISOString(),
             'name' => $this->name,
             'slug' => $this->slug,
             'short_description' => $this->short_description,
@@ -33,8 +45,8 @@ class ProductResource extends JsonResource
             'external_id' => $this->external_id,
             'source_url' => $this->source_url,
             'source_variant_groups' => $this->source_variant_groups,
-            'brand' => $this->whenLoaded('brand', fn () => ['id' => $this->brand->id, 'name' => $this->brand->name, 'slug' => $this->brand->slug]),
-            'category' => $this->whenLoaded('category', fn () => ['id' => $this->category->id, 'name' => $this->category->name, 'slug' => $this->category->slug]),
+            'brand' => $this->whenLoaded('brand', fn () => $this->brand === null ? null : ['id' => $this->brand->id, 'name' => $this->brand->name, 'slug' => $this->brand->slug]),
+            'category' => $this->whenLoaded('category', fn () => $this->category === null ? null : ['id' => $this->category->id, 'name' => $this->category->name, 'slug' => $this->category->slug]),
             'variant_count' => (int) ($this->variants_count ?? ($this->relationLoaded('variants') ? $this->variants->count() : 0)),
             'images' => $this->whenLoaded('images', fn () => $this->images->map(fn ($item): array => [
                 'id' => $item->id,

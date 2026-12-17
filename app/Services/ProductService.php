@@ -5,12 +5,14 @@ namespace App\Services;
 use App\Enums\UserRole;
 use App\Models\BranchInventory;
 use App\Models\Product;
+use App\Models\ProductVariant;
 use App\Models\User;
 use App\Repositories\BrandRepository;
 use App\Repositories\CategoryRepository;
 use App\Repositories\ProductRepository;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Facades\DB;
 
 class ProductService extends BaseService
 {
@@ -37,8 +39,23 @@ class ProductService extends BaseService
     {
         $product = $this->products->findActiveDetailBySlug($slug);
 
+        $aliasVariantId = null;
         if ($product === null) {
-            return null;
+            $alias = DB::table('product_regroup_aliases')->where('slug', $slug)->first();
+            $original = $alias ? Product::withTrashed()->find($alias->source_product_id) : null;
+            if ($original?->trashed()) {
+                $variant = ProductVariant::find($alias->product_variant_id);
+                $owner = $variant?->is_active ? $variant->product : null;
+                $product = $owner ? $this->products->findActiveDetailBySlug($owner->slug) : null;
+                $aliasVariantId = $variant?->id;
+            }
+            if ($product === null) {
+                return null;
+            }
+        }
+        if ($aliasVariantId !== null) {
+            $product->forceFill(['preferred_variant_id' => $aliasVariantId]);
+            $product->setRelation('variants', $product->variants->sortBy(fn ($variant) => $variant->id === $aliasVariantId ? 0 : 1)->values());
         }
 
         $product->brand->forceFill(
@@ -166,6 +183,10 @@ class ProductService extends BaseService
     public function getActiveProductReviews(string $slug, array $filters): ?array
     {
         $product = $this->products->findActiveForReviews($slug);
+        if ($product === null) {
+            $resolved = $this->getActiveProductDetail($slug);
+            $product = $resolved ? $this->products->findActiveForReviews($resolved->slug) : null;
+        }
 
         if ($product === null) {
             return null;
