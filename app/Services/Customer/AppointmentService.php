@@ -8,7 +8,9 @@ use App\Models\BranchService;
 use App\Models\User;
 use App\Repositories\AppointmentRepository;
 use App\Services\BaseService;
+use App\Services\ClinicBookingCapacityService;
 use App\Services\ClinicService;
+use App\Services\TechnicianAvailabilityService;
 use Carbon\CarbonImmutable;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Str;
@@ -19,6 +21,8 @@ class AppointmentService extends BaseService
     public function __construct(
         private readonly AppointmentRepository $appointments,
         private readonly ClinicService $clinics,
+        private readonly TechnicianAvailabilityService $technicians,
+        private readonly ClinicBookingCapacityService $capacity,
     ) {}
 
     /** @param array<string, mixed> $data */
@@ -39,20 +43,6 @@ class AppointmentService extends BaseService
             }
 
             [$startsAt, $endsAt] = $this->resolveRequestedSlot($branchService, $data);
-            $capacity = max(1, (int) $branchService->capacity);
-            $blockingCount = $this->appointments->countBlockingAppointments(
-                $branchService->branch_id,
-                $branchService->service_id,
-                $startsAt,
-                $endsAt,
-            );
-
-            if ($blockingCount >= $capacity) {
-                throw ValidationException::withMessages([
-                    'start_time' => ['Khung giờ đã hết chỗ, vui lòng chọn khung giờ khác!'],
-                ]);
-            }
-
             if ($this->appointments->customerHasOverlap($user->id, $startsAt, $endsAt)) {
                 throw ValidationException::withMessages([
                     'start_time' => ['Bạn đã có lịch hẹn trùng với khung giờ này!'],
@@ -60,12 +50,17 @@ class AppointmentService extends BaseService
             }
 
             $service = $branchService->service;
+            $context = $this->capacity->context($branchService->branch_id, $service->id, $startsAt, $endsAt, true, false);
+            $technician = $this->technicians->select($branchService->branch_id, $startsAt, $endsAt);
+            $context['appointments'] = $this->capacity->occupancy($branchService->branch_id, $startsAt, $endsAt, true);
+            $this->capacity->assertAvailable($context, max(1, (int) $branchService->capacity), $startsAt, $endsAt);
 
-            return $this->appointments->createAppointment([
+            $appointment = $this->appointments->createAppointment([
                 'appointment_number' => $this->appointmentNumber(),
                 'user_id' => $user->id,
                 'branch_id' => $branchService->branch_id,
                 'service_id' => $branchService->service_id,
+                'technician_id' => $technician->id,
                 'status' => AppointmentStatus::Pending,
                 'service_name' => $service->name,
                 'service_price' => $service->price,
@@ -73,7 +68,10 @@ class AppointmentService extends BaseService
                 'starts_at' => $startsAt,
                 'ends_at' => $endsAt,
                 'customer_note' => $data['customer_note'] ?? null,
-            ]);
+            ], $user->id);
+            $this->capacity->capture($appointment, $context);
+
+            return $appointment;
         });
     }
 
@@ -98,6 +96,11 @@ class AppointmentService extends BaseService
     public function cancel(User $user, int $appointmentId): ?Appointment
     {
         return $this->appointments->transaction(function () use ($user, $appointmentId): ?Appointment {
+            $snapshot = $this->appointments->findForUser($appointmentId, $user->id);
+            if ($snapshot === null) {
+                return null;
+            }
+            $this->appointments->lockAppointmentClinic($snapshot);
             $appointment = $this->appointments->lockForUser($appointmentId, $user->id);
 
             if ($appointment === null) {
@@ -113,7 +116,7 @@ class AppointmentService extends BaseService
                 ]);
             }
 
-            return $this->appointments->markCancelled($appointment);
+            return $this->appointments->markCancelled($appointment, $user->id);
         });
     }
 
@@ -147,7 +150,7 @@ class AppointmentService extends BaseService
             ]);
         }
 
-        if (! $requestedSlot['available']) {
+        if (! $startsAt->greaterThan(CarbonImmutable::now($timezone))) {
             throw ValidationException::withMessages([
                 'start_time' => ['Khung giờ không còn khả dụng!'],
             ]);

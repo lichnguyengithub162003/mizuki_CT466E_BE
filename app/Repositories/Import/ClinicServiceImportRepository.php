@@ -76,6 +76,11 @@ class ClinicServiceImportRepository
             ];
         }
 
+        // The caller locks matching rows, including soft-deleted services, in the import transaction.
+        if ($service->admin_managed_at !== null) {
+            return ['service' => $service, 'operation' => 'skipped'];
+        }
+
         $wasTrashed = $service->trashed();
         $service->fill($attributes);
 

@@ -206,6 +206,9 @@ class AdminMediaService
             $upload = MediaUpload::query()->find($promotion['upload_id']);
 
             try {
+                if ($this->isReferenced($promotion['final_key'])) {
+                    continue;
+                }
                 $this->publicMedia->delete($promotion['final_key']);
                 if ($upload !== null) {
                     $this->safeDelete($upload->staging_key);
@@ -309,6 +312,9 @@ class AdminMediaService
                 $afterId = $upload->id;
                 try {
                     if ($upload->final_key !== null) {
+                        if ($this->isReferenced($upload->final_key)) {
+                            continue;
+                        }
                         $this->publicMedia->delete($upload->final_key);
                     }
                     $this->safeDelete($upload->staging_key);
@@ -377,6 +383,8 @@ class AdminMediaService
         return DB::table('product_images')->where('image_url', $key)->exists()
             || DB::table('brands')->where('logo_url', $key)->orWhere('banner_image', $key)->exists()
             || DB::table('categories')->where('image_url', $key)->exists()
+            || DB::table('services')->where('image_url', $key)->exists()
+            || DB::table('equipment_types')->where('image_url', $key)->exists()
             || DB::table('users')->where('avatar', $key)->exists();
     }
 

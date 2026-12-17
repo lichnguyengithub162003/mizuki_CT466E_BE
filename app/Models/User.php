@@ -59,6 +59,7 @@ class User extends Authenticatable
             'role' => UserRole::class,
             'employment_status' => StaffEmploymentStatus::class,
             'auth_generation' => 'integer',
+            'technician_schedule_configured_at' => 'datetime',
         ];
     }
 
@@ -192,6 +193,16 @@ class User extends Authenticatable
     public function technicianAppointments(): HasMany
     {
         return $this->hasMany(Appointment::class, 'technician_id');
+    }
+
+    public function technicianScheduleExceptions(): HasMany
+    {
+        return $this->hasMany(TechnicianScheduleException::class, 'technician_id')->orderBy('date');
+    }
+
+    public function technicianWorkingHours(): HasMany
+    {
+        return $this->hasMany(TechnicianWorkingHour::class, 'technician_id')->orderBy('weekday')->orderBy('starts_at');
     }
 
     /**

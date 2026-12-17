@@ -43,6 +43,7 @@ class Appointment extends Model
             'ends_at' => 'datetime',
             'cancelled_at' => 'datetime',
             'completed_at' => 'datetime',
+            'equipment_snapshot_captured_at' => 'datetime',
         ];
     }
 
@@ -84,6 +85,11 @@ class Appointment extends Model
     public function payments(): HasMany
     {
         return $this->hasMany(Payment::class);
+    }
+
+    public function equipmentRequirements(): HasMany
+    {
+        return $this->hasMany(AppointmentEquipmentRequirement::class)->orderBy('equipment_type_id');
     }
 
     /**

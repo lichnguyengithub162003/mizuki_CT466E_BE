@@ -17,6 +17,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Str;
 
 uses(RefreshDatabase::class);
+require_once __DIR__.'/../../Support/PortalStaffSession.php';
 
 beforeEach(function (): void {
     Carbon::setTestNow('2026-07-28 08:00:00');
@@ -50,6 +51,7 @@ beforeEach(function (): void {
         'is_available' => true,
         'capacity' => 2,
     ]);
+    User::factory()->count(2)->create(['role' => UserRole::Technician, 'branch_id' => $this->branch->id]);
     BranchBusinessHour::query()->create([
         'branch_id' => $this->branch->id,
         'weekday' => 1,
@@ -102,7 +104,7 @@ test('guest is denied on every customer appointment endpoint', function (): void
 
 test('staff is denied on every customer appointment endpoint', function (): void {
     $staff = User::factory()->create(['role' => UserRole::Technician]);
-    $this->actingAs($staff);
+    actingAsPortalUser($this, $staff);
 
     $this->postJson('/api/v1/customer/appointments', $this->validPayload)->assertForbidden();
     $this->getJson('/api/v1/customer/appointments')->assertForbidden();

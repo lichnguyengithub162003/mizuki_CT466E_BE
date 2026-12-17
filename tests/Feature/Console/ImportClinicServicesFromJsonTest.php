@@ -216,6 +216,32 @@ test('existing deterministic services are planned as updates without being chang
         ->and($existing->branchServices()->first()->is_available)->toBeFalse();
 });
 
+test('dry-run command reports an admin-managed skip without planning an attachment', function (): void {
+    $branch = createClinicJsonImportBranch();
+    $records = json_decode(
+        file_get_contents(base_path('data-import/hasaki/clinic-services.json')),
+        true,
+        512,
+        JSON_THROW_ON_ERROR,
+    );
+    $mapper = app(ClinicServiceJsonMapper::class);
+    $mapped = collect($records)
+        ->map(fn (array $record): array => $mapper->map($record))
+        ->first(fn (array $item): bool => $item['status'] === 'valid');
+    $service = Service::query()->create($mapped['service']);
+    $service->update(['admin_managed_at' => now()]);
+
+    $this->artisan('import:clinic-services', ['--dry-run' => true, '--branch' => $branch->id])
+        ->expectsOutput('Valid planned inserts: 144')
+        ->expectsOutput('Valid planned updates: 0')
+        ->expectsOutput('Planned admin-managed skips: 1')
+        ->expectsOutput('Planned branch attachments: 144')
+        ->assertSuccessful();
+
+    expect($service->fresh()->admin_managed_at)->not->toBeNull()
+        ->and(BranchService::query()->count())->toBe(0);
+});
+
 describe('write mode clinic importer', function (): void {
     test('write mode creates valid services and selected branch links but skips quarantined records', function (): void {
         $branch = createClinicJsonImportBranch();
@@ -247,7 +273,8 @@ describe('write mode clinic importer', function (): void {
             'updated_branch_service_links' => 0,
             'unchanged_branch_service_links' => 0,
             'rolled_back' => false,
-        ])->and(Service::query()->where('slug', 'hasaki-clinic-1002')->exists())->toBeFalse()
+        ])->and($service->admin_managed_at)->toBeNull()
+            ->and(Service::query()->where('slug', 'hasaki-clinic-1002')->exists())->toBeFalse()
             ->and(BranchService::query()->where([
                 'branch_id' => $branch->id,
                 'service_id' => $service->id,
@@ -301,6 +328,141 @@ describe('write mode clinic importer', function (): void {
             ->and($result['unchanged_branch_service_links'])->toBe(1)
             ->and($link->refresh()->is_available)->toBeFalse()
             ->and($link->capacity)->toBe(7);
+    });
+
+    test('admin-managed service is skipped in dry-run and import without changing fields or branches', function (): void {
+        $originalBranch = createClinicJsonImportBranch();
+        $importBranch = createClinicJsonImportBranch(BranchType::Clinic);
+        $mapped = app(ClinicServiceJsonMapper::class)->map(clinicJsonImportRecord());
+        $service = Service::query()->create($mapped['service']);
+        $service->update([
+            'name' => 'Admin-owned name',
+            'price' => 480000,
+            'image_url' => 'https://example.test/admin-image.jpg',
+            'admin_managed_at' => now(),
+        ]);
+        $link = BranchService::query()->create([
+            'branch_id' => $originalBranch->id,
+            'service_id' => $service->id,
+            'is_available' => false,
+            'capacity' => 7,
+        ]);
+        $before = Service::query()->withTrashed()->findOrFail($service->id)->getAttributes();
+        $json = json_encode([clinicJsonImportRecord(['name' => 'Imported replacement'])], JSON_THROW_ON_ERROR);
+        $importer = app(ClinicServiceJsonImportService::class);
+
+        $plan = $importer->analyzeJson($json, $importBranch);
+        expect($plan)->toMatchArray([
+            'planned_inserts' => 0,
+            'planned_updates' => 0,
+            'planned_admin_managed_skips' => 1,
+            'planned_branch_attachments' => 0,
+        ])->and($plan['planned_samples'][0]['operation'])->toBe('skip_admin_managed')
+            ->and($plan['planned_samples'][0]['attach'])->toBe('no');
+
+        $result = $importer->persistAnalysis($plan, $importBranch);
+        expect($result)->toMatchArray([
+            'created_services' => 0,
+            'updated_services' => 0,
+            'unchanged_services' => 0,
+            'skipped_admin_managed_services' => 1,
+            'created_branch_service_links' => 0,
+            'unchanged_branch_service_links' => 0,
+        ])->and($service->fresh()->getAttributes())->toBe($before)
+            ->and($link->fresh()->is_available)->toBeFalse()
+            ->and($link->fresh()->capacity)->toBe(7)
+            ->and(BranchService::query()->where('service_id', $service->id)->count())->toBe(1);
+    });
+
+    test('admin-managed hidden or soft-deleted service is never reactivated or restored', function (bool $deleted): void {
+        $branch = createClinicJsonImportBranch();
+        $mapped = app(ClinicServiceJsonMapper::class)->map(clinicJsonImportRecord());
+        $service = Service::query()->create($mapped['service']);
+        $service->update(['is_active' => false, 'admin_managed_at' => now()]);
+        if ($deleted) {
+            $service->delete();
+        }
+        $before = Service::query()->withTrashed()->findOrFail($service->id)->getAttributes();
+
+        $result = app(ClinicServiceJsonImportService::class)->importJson(
+            json_encode([clinicJsonImportRecord()], JSON_THROW_ON_ERROR),
+            $branch,
+        );
+        $after = Service::query()->withTrashed()->findOrFail($service->id);
+
+        expect($result['skipped_admin_managed_services'])->toBe(1)
+            ->and($result['created_branch_service_links'])->toBe(0)
+            ->and($after->getAttributes())->toBe($before)
+            ->and($after->is_active)->toBeFalse()
+            ->and($after->trashed())->toBe($deleted)
+            ->and(BranchService::query()->where('service_id', $service->id)->exists())->toBeFalse();
+    })->with(['hidden' => [false], 'soft-deleted' => [true]]);
+
+    test('unclaimed soft-deleted service keeps its id and existing link when importer restores it', function (): void {
+        $branch = createClinicJsonImportBranch();
+        $mapped = app(ClinicServiceJsonMapper::class)->map(clinicJsonImportRecord());
+        $service = Service::query()->create($mapped['service']);
+        $link = BranchService::query()->create([
+            'branch_id' => $branch->id,
+            'service_id' => $service->id,
+            'is_available' => false,
+            'capacity' => 4,
+        ]);
+        $service->delete();
+
+        $result = app(ClinicServiceJsonImportService::class)->importJson(
+            json_encode([clinicJsonImportRecord(['name' => 'Restored by import'])], JSON_THROW_ON_ERROR),
+            $branch,
+        );
+
+        expect($result)->toMatchArray([
+            'created_services' => 0,
+            'updated_services' => 1,
+            'skipped_admin_managed_services' => 0,
+            'created_branch_service_links' => 0,
+            'unchanged_branch_service_links' => 1,
+        ])->and($service->fresh()->id)->toBe($service->id)
+            ->and($service->fresh()->name)->toBe('Restored by import')
+            ->and($service->fresh()->admin_managed_at)->toBeNull()
+            ->and($link->fresh()->is_available)->toBeFalse()
+            ->and($link->fresh()->capacity)->toBe(4);
+    });
+
+    test('ownership is rechecked under the import lock while other records continue', function (): void {
+        $branch = createClinicJsonImportBranch();
+        $mapped = app(ClinicServiceJsonMapper::class)->map(clinicJsonImportRecord());
+        $claimed = Service::query()->create($mapped['service']);
+        $unclaimedRecord = clinicJsonImportRecord(['sourceId' => '1002', 'sku' => '90001002']);
+        $unclaimed = Service::query()->create(app(ClinicServiceJsonMapper::class)->map($unclaimedRecord)['service']);
+        $newRecord = clinicJsonImportRecord(['sourceId' => '1003', 'sku' => '90001003']);
+        $json = json_encode([
+            clinicJsonImportRecord(['name' => 'Importer cannot replace Admin']),
+            array_replace($unclaimedRecord, ['name' => 'Updated unclaimed']),
+            $newRecord,
+        ], JSON_THROW_ON_ERROR);
+        $importer = app(ClinicServiceJsonImportService::class);
+        $plan = $importer->analyzeJson($json, $branch);
+        expect($plan)->toMatchArray([
+            'planned_inserts' => 1,
+            'planned_updates' => 2,
+            'planned_admin_managed_skips' => 0,
+            'planned_branch_attachments' => 3,
+        ]);
+
+        $claimed->update(['name' => 'Admin edit after dry-run', 'admin_managed_at' => now()]);
+        $result = $importer->persistAnalysis($plan, $branch);
+
+        expect($result)->toMatchArray([
+            'created_services' => 1,
+            'updated_services' => 1,
+            'skipped_admin_managed_services' => 1,
+            'created_branch_service_links' => 2,
+        ])->and($claimed->fresh()->name)->toBe('Admin edit after dry-run')
+            ->and($unclaimed->fresh()->name)->toBe('Updated unclaimed')
+            ->and($unclaimed->fresh()->id)->toBe($unclaimed->id)
+            ->and(Service::query()->where('slug', 'hasaki-clinic-1003')->count())->toBe(1)
+            ->and(BranchService::query()->where('service_id', $claimed->id)->exists())->toBeFalse()
+            ->and(BranchService::query()->where('branch_id', $branch->id)->count())->toBe(2);
     });
 
     test('force bypasses confirmation and prints accurate write counters', function (): void {

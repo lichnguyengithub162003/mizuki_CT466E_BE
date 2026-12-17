@@ -15,6 +15,8 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Str;
 
+require_once __DIR__.'/../../Support/PortalStaffSession.php';
+
 uses(RefreshDatabase::class);
 
 beforeEach(function (): void {
@@ -122,7 +124,7 @@ test('guest customer and technician cannot access admin appointment endpoints', 
     $this->getJson('/api/v1/admin/appointments')->assertUnauthorized();
 
     foreach ([$this->customer, $this->technician] as $user) {
-        $this->actingAs($user)
+        actingAsPortalUser($this, $user)
             ->getJson('/api/v1/admin/appointments')
             ->assertForbidden();
         $this->postJson('/api/v1/admin/appointments/walk-in', $this->walkInPayload)
@@ -134,12 +136,12 @@ test('super admin lists all branches while manager only sees own branch', functi
     $own = makeAdminAppointment($this->branch, $this->service, $this->customer);
     $other = makeAdminAppointment($this->otherBranch, $this->service, $this->customer);
 
-    $this->actingAs($this->superAdmin)
+    actingAsPortalUser($this, $this->superAdmin)
         ->getJson('/api/v1/admin/appointments')
         ->assertOk()
         ->assertJsonPath('meta.pagination.total', 2);
 
-    $response = $this->actingAs($this->manager)
+    $response = actingAsPortalUser($this, $this->manager)
         ->getJson('/api/v1/admin/appointments')
         ->assertOk()
         ->assertJsonPath('meta.pagination.total', 1)
@@ -151,7 +153,7 @@ test('super admin lists all branches while manager only sees own branch', functi
 test('branch manager cannot view another branch appointment', function (): void {
     $appointment = makeAdminAppointment($this->otherBranch, $this->service);
 
-    $this->actingAs($this->manager)
+    actingAsPortalUser($this, $this->manager)
         ->getJson("/api/v1/admin/appointments/{$appointment->id}")
         ->assertNotFound();
 });
@@ -166,7 +168,7 @@ test('admin list filters by status branch technician date and keyword', function
         'starts_at' => '2026-08-04 09:00:00',
         'ends_at' => '2026-08-04 10:00:00',
     ]);
-    $this->actingAs($this->superAdmin);
+    actingAsPortalUser($this, $this->superAdmin);
 
     foreach ([
         'status=confirmed',
@@ -184,7 +186,7 @@ test('admin list filters by status branch technician date and keyword', function
 });
 
 test('admin appointment filters reject unsupported contract values', function (): void {
-    $this->actingAs($this->superAdmin);
+    actingAsPortalUser($this, $this->superAdmin);
 
     $this->getJson('/api/v1/admin/appointments?status=unknown')->assertUnprocessable();
     $this->getJson('/api/v1/admin/appointments?branch_id=0')->assertUnprocessable();
@@ -194,7 +196,7 @@ test('admin appointment filters reject unsupported contract values', function ()
 });
 
 test('walk-in with customer account snapshots customer and creates confirmed appointment', function (): void {
-    $this->actingAs($this->manager);
+    actingAsPortalUser($this, $this->manager);
     $payload = $this->walkInPayload;
     unset($payload['customer_name'], $payload['customer_phone']);
     $payload['customer_id'] = $this->customer->id;
@@ -215,7 +217,7 @@ test('walk-in with customer account snapshots customer and creates confirmed app
 });
 
 test('walk-in linked to an account keeps the authoritative customer snapshot', function (): void {
-    $this->actingAs($this->manager);
+    actingAsPortalUser($this, $this->manager);
 
     $this->postJson('/api/v1/admin/appointments/walk-in', [
         ...$this->walkInPayload,
@@ -232,7 +234,7 @@ test('walk-in linked to an account keeps the authoritative customer snapshot', f
 });
 
 test('anonymous walk-in works and requires either name or phone', function (): void {
-    $this->actingAs($this->manager);
+    actingAsPortalUser($this, $this->manager);
 
     $this->postJson('/api/v1/admin/appointments/walk-in', $this->walkInPayload)
         ->assertCreated()
@@ -248,7 +250,7 @@ test('anonymous walk-in works and requires either name or phone', function (): v
 });
 
 test('manager cannot create walk-in for another branch', function (): void {
-    $this->actingAs($this->manager);
+    actingAsPortalUser($this, $this->manager);
 
     $this->postJson('/api/v1/admin/appointments/walk-in', [
         ...$this->walkInPayload,
@@ -273,7 +275,7 @@ test('invalid clinic branch service and slot are rejected', function (string $ca
         $payload['start_time'] = '09:15';
     }
 
-    $this->actingAs($this->manager)
+    actingAsPortalUser($this, $this->manager)
         ->postJson('/api/v1/admin/appointments/walk-in', $payload)
         ->assertUnprocessable();
 
@@ -287,7 +289,7 @@ test('invalid clinic branch service and slot are rejected', function (string $ca
 test('walk-in capacity is enforced', function (): void {
     makeAdminAppointment($this->branch, $this->service);
     makeAdminAppointment($this->branch, $this->service);
-    $this->actingAs($this->manager);
+    actingAsPortalUser($this, $this->manager);
 
     $this->postJson('/api/v1/admin/appointments/walk-in', $this->walkInPayload)
         ->assertUnprocessable();
@@ -296,7 +298,7 @@ test('walk-in capacity is enforced', function (): void {
 
 test('admin confirms pending appointment and rejects invalid confirm transition', function (): void {
     $appointment = makeAdminAppointment($this->branch, $this->service);
-    $this->actingAs($this->manager);
+    actingAsPortalUser($this, $this->manager);
 
     $this->postJson("/api/v1/admin/appointments/{$appointment->id}/confirm")
         ->assertOk()
@@ -309,7 +311,7 @@ test('technician assignment is branch scoped and idempotent', function (): void 
     $appointment = makeAdminAppointment($this->branch, $this->service, null, [
         'status' => AppointmentStatus::Confirmed,
     ]);
-    $this->actingAs($this->manager);
+    actingAsPortalUser($this, $this->manager);
 
     $this->postJson("/api/v1/admin/appointments/{$appointment->id}/assign-technician", [
         'technician_id' => $this->technician->id,
@@ -347,7 +349,7 @@ test('technician assignment rejects schedule overlap and appointments already in
         'starts_at' => '2026-08-03 11:00:00',
         'ends_at' => '2026-08-03 12:00:00',
     ]);
-    $this->actingAs($this->manager);
+    actingAsPortalUser($this, $this->manager);
 
     $this->postJson("/api/v1/admin/appointments/{$overlap->id}/assign-technician", [
         'technician_id' => $this->technician->id,
@@ -375,7 +377,7 @@ test('admin starts assigned confirmed appointment then completes it', function (
         'status' => AppointmentStatus::Confirmed,
         'technician_id' => $this->technician->id,
     ]);
-    $this->actingAs($this->manager);
+    actingAsPortalUser($this, $this->manager);
 
     $this->postJson("/api/v1/admin/appointments/{$appointment->id}/start")
         ->assertOk()
@@ -396,7 +398,7 @@ test('admin cannot start without technician assignment', function (): void {
         'status' => AppointmentStatus::Confirmed,
     ]);
 
-    $this->actingAs($this->manager)
+    actingAsPortalUser($this, $this->manager)
         ->postJson("/api/v1/admin/appointments/{$appointment->id}/start")
         ->assertUnprocessable()
         ->assertJsonStructure(['data' => ['errors' => ['technician_id']]]);
@@ -409,7 +411,7 @@ test('admin cannot start after the assigned technician leaves the branch', funct
     ]);
     $this->technician->update(['branch_id' => $this->otherBranch->id]);
 
-    $this->actingAs($this->manager)
+    actingAsPortalUser($this, $this->manager)
         ->postJson("/api/v1/admin/appointments/{$appointment->id}/start")
         ->assertUnprocessable()
         ->assertJsonPath(
@@ -420,7 +422,7 @@ test('admin cannot start after the assigned technician leaves the branch', funct
 
 test('admin cancels pending or confirmed but terminal transitions are rejected', function (AppointmentStatus $status): void {
     $appointment = makeAdminAppointment($this->branch, $this->service, null, ['status' => $status]);
-    $this->actingAs($this->manager);
+    actingAsPortalUser($this, $this->manager);
 
     $response = $this->postJson("/api/v1/admin/appointments/{$appointment->id}/cancel");
 
@@ -443,7 +445,7 @@ test('injected appointment creation failure rolls back walk-in transaction', fun
     Event::listen($eventName, function (): never {
         throw new RuntimeException('Simulated walk-in failure');
     });
-    $this->actingAs($this->manager);
+    actingAsPortalUser($this, $this->manager);
     $this->withoutExceptionHandling();
 
     try {

@@ -105,7 +105,7 @@ class ClinicRepository extends BaseRepository
 
     private function activeServicesQuery(Branch $branch): Builder
     {
-        return $this->service->newQuery()
+        return $this->service->newQuery()->bookableConfiguration()
             ->join('branch_services', 'branch_services.service_id', '=', 'services.id')
             ->where('branch_services.branch_id', $branch->id)
             ->where('branch_services.is_available', true)

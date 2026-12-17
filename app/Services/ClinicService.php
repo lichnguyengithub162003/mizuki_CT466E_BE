@@ -19,6 +19,8 @@ class ClinicService extends BaseService
 
     public function __construct(
         private readonly ClinicRepository $clinics,
+        private readonly TechnicianAvailabilityService $technicians,
+        private readonly ClinicBookingCapacityService $capacity,
     ) {}
 
     /**
@@ -116,11 +118,12 @@ class ClinicService extends BaseService
         $capacity = max(1, (int) $service->getAttribute('booking_capacity'));
         $duration = max(1, (int) $service->duration_minutes);
         $now = CarbonImmutable::now($opensAt->getTimezone());
+        $context = $this->technicians->dailyContext($branch->id, $opensAt, $closesAt);
+        $resources = $this->capacity->context($branch->id, $service->id, $opensAt, $closesAt);
 
         for ($startsAt = $opensAt; $startsAt->addMinutes($duration)->lessThanOrEqualTo($closesAt); $startsAt = $startsAt->addMinutes(self::SLOT_INTERVAL_MINUTES)) {
             $endsAt = $startsAt->addMinutes($duration);
-            $blocking = $this->clinics->countBlockingAppointments($branch, $service, $startsAt, $endsAt);
-            $remaining = max(0, $capacity - $blocking);
+            $remaining = min($this->capacity->remaining($resources, $capacity, $startsAt, $endsAt), $this->technicians->availableCount($context, $startsAt, $endsAt));
             $isFuture = $startsAt->greaterThan($now);
 
             $slots[] = [

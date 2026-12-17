@@ -10,6 +10,8 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
 
+require_once __DIR__.'/../../Support/PortalStaffSession.php';
+
 uses(RefreshDatabase::class);
 
 beforeEach(function (): void {
@@ -74,7 +76,7 @@ test('guest and non-technician roles are denied technician endpoints', function 
 
     foreach ([UserRole::Customer, UserRole::BranchManager, UserRole::SuperAdmin] as $role) {
         $user = User::factory()->create(['role' => $role, 'branch_id' => $this->branch->id]);
-        $this->actingAs($user)
+        actingAsPortalUser($this, $user)
             ->getJson('/api/v1/technician/appointments')
             ->assertForbidden();
     }
@@ -85,7 +87,7 @@ test('technician lists only own assigned appointments', function (): void {
     makeAssignedAppointment($this->branch, $this->service, $this->otherTechnician);
     makeAssignedAppointment($this->branch, $this->service, null);
 
-    $this->actingAs($this->technician)
+    actingAsPortalUser($this, $this->technician)
         ->getJson('/api/v1/technician/appointments')
         ->assertOk()
         ->assertJsonPath('meta.pagination.total', 1)
@@ -113,7 +115,7 @@ test('technician schedule is chronological and validates filters', function (): 
             'ends_at' => '2026-08-03 10:00:00',
         ],
     );
-    $this->actingAs($this->technician);
+    actingAsPortalUser($this, $this->technician);
 
     $this->getJson('/api/v1/technician/appointments?appointment_date=2026-08-03')
         ->assertOk()
@@ -128,7 +130,7 @@ test('technician schedule is chronological and validates filters', function (): 
 test('technician views only own assigned appointment', function (): void {
     $own = makeAssignedAppointment($this->branch, $this->service, $this->technician);
     $other = makeAssignedAppointment($this->branch, $this->service, $this->otherTechnician);
-    $this->actingAs($this->technician);
+    actingAsPortalUser($this, $this->technician);
 
     $this->getJson("/api/v1/technician/appointments/{$own->id}")
         ->assertOk()->assertJsonPath('data.id', $own->id);
@@ -139,7 +141,7 @@ test('technician views only own assigned appointment', function (): void {
 test('technician starts own confirmed appointment and persists optional staff note', function (): void {
     $appointment = makeAssignedAppointment($this->branch, $this->service, $this->technician);
 
-    $this->actingAs($this->technician)
+    actingAsPortalUser($this, $this->technician)
         ->postJson("/api/v1/technician/appointments/{$appointment->id}/start", [
             'staff_note' => 'Bắt đầu liệu trình',
         ])
@@ -156,7 +158,7 @@ test('technician cannot start pending or unassigned appointment', function (stri
         $case === 'unassigned' ? null : $this->technician,
         $case === 'pending' ? AppointmentStatus::Pending : AppointmentStatus::Confirmed,
     );
-    $this->actingAs($this->technician);
+    actingAsPortalUser($this, $this->technician);
 
     $response = $this->postJson("/api/v1/technician/appointments/{$appointment->id}/start");
 
@@ -173,7 +175,7 @@ test('technician completes own in-progress appointment with staff note', functio
         AppointmentStatus::InProgress,
     );
 
-    $this->actingAs($this->technician)
+    actingAsPortalUser($this, $this->technician)
         ->postJson("/api/v1/technician/appointments/{$appointment->id}/complete", [
             'staff_note' => 'Da đáp ứng tốt',
         ])
@@ -193,7 +195,7 @@ test('technician cannot complete confirmed or another technicians appointment', 
         $this->otherTechnician,
         AppointmentStatus::InProgress,
     );
-    $this->actingAs($this->technician);
+    actingAsPortalUser($this, $this->technician);
 
     $this->postJson("/api/v1/technician/appointments/{$confirmed->id}/complete")
         ->assertUnprocessable();
@@ -204,7 +206,7 @@ test('technician cannot complete confirmed or another technicians appointment', 
 test('technician branch mismatch is rejected even when technician id is assigned', function (): void {
     $appointment = makeAssignedAppointment($this->otherBranch, $this->service, $this->technician);
 
-    $this->actingAs($this->technician)
+    actingAsPortalUser($this, $this->technician)
         ->getJson("/api/v1/technician/appointments/{$appointment->id}")
         ->assertNotFound();
     $this->postJson("/api/v1/technician/appointments/{$appointment->id}/start")

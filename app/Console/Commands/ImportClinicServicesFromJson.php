@@ -54,6 +54,7 @@ class ImportClinicServicesFromJson extends Command
         $this->line("Total records: {$result['total']}");
         $this->line("Valid planned inserts: {$result['planned_inserts']}");
         $this->line("Valid planned updates: {$result['planned_updates']}");
+        $this->line("Planned admin-managed skips: {$result['planned_admin_managed_skips']}");
         $this->line("Quarantined: {$result['quarantined']}");
         $this->line("Failed: {$result['failed']}");
         $this->line("Duplicate source IDs: {$result['duplicate_source_ids']}");
@@ -139,6 +140,7 @@ class ImportClinicServicesFromJson extends Command
         $this->line('Created services: '.($result['created_services'] ?? 0));
         $this->line('Updated services: '.($result['updated_services'] ?? 0));
         $this->line('Unchanged services: '.($result['unchanged_services'] ?? 0));
+        $this->line('Skipped admin-managed services: '.($result['skipped_admin_managed_services'] ?? 0));
         $this->line('Created branch-service links: '.($result['created_branch_service_links'] ?? 0));
         $this->line('Updated branch-service links: '.($result['updated_branch_service_links'] ?? 0));
         $this->line('Unchanged branch-service links: '.($result['unchanged_branch_service_links'] ?? 0));

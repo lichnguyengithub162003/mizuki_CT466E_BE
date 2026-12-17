@@ -160,15 +160,23 @@ class ClinicServiceJsonImportService
         );
         $plannedInserts = 0;
         $plannedUpdates = 0;
+        $plannedSkips = 0;
         $plannedAttachments = 0;
         $samples = [];
 
         foreach ($valid as $item) {
             $service = $existing->get((string) $item['slug']);
-            $operation = $service === null ? 'insert' : 'update';
-            $needsAttachment = $service === null || ! isset($attachedIds[(int) $service->id]);
+            $operation = $service?->admin_managed_at !== null
+                ? 'skip_admin_managed'
+                : ($service === null ? 'insert' : 'update');
+            $needsAttachment = $operation !== 'skip_admin_managed'
+                && ($service === null || ! isset($attachedIds[(int) $service->id]));
 
-            $operation === 'insert' ? $plannedInserts++ : $plannedUpdates++;
+            match ($operation) {
+                'insert' => $plannedInserts++,
+                'update' => $plannedUpdates++,
+                default => $plannedSkips++,
+            };
             $plannedAttachments += (int) $needsAttachment;
 
             if (count($samples) < 5) {
@@ -199,6 +207,7 @@ class ClinicServiceJsonImportService
             'valid' => count($valid),
             'planned_inserts' => $plannedInserts,
             'planned_updates' => $plannedUpdates,
+            'planned_admin_managed_skips' => $plannedSkips,
             'quarantined' => count($quarantined),
             'failed' => count($failed),
             'duplicate_source_ids' => $duplicateSourceIds,
@@ -232,7 +241,7 @@ class ClinicServiceJsonImportService
             );
             $existing = $this->repository->findServicesBySlugsForUpdate($slugs)->keyBy('slug');
             $services = [];
-            $serviceCounters = ['created' => 0, 'updated' => 0, 'unchanged' => 0];
+            $serviceCounters = ['created' => 0, 'updated' => 0, 'unchanged' => 0, 'skipped' => 0];
 
             foreach ($validRecords as $item) {
                 /** @var array<string, mixed> $attributes */
@@ -242,7 +251,9 @@ class ClinicServiceJsonImportService
                     $attributes,
                 );
                 $serviceCounters[$persisted['operation']]++;
-                $services[] = $persisted['service'];
+                if ($persisted['operation'] !== 'skipped') {
+                    $services[] = $persisted['service'];
+                }
             }
 
             $serviceIds = array_map(
@@ -270,6 +281,7 @@ class ClinicServiceJsonImportService
                 'created_services' => $serviceCounters['created'],
                 'updated_services' => $serviceCounters['updated'],
                 'unchanged_services' => $serviceCounters['unchanged'],
+                'skipped_admin_managed_services' => $serviceCounters['skipped'],
                 'created_branch_service_links' => $createdLinks,
                 'updated_branch_service_links' => 0,
                 'unchanged_branch_service_links' => $unchangedLinks,

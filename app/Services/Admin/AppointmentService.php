@@ -8,7 +8,9 @@ use App\Models\BranchService;
 use App\Models\User;
 use App\Repositories\AppointmentRepository;
 use App\Services\BaseService;
+use App\Services\ClinicBookingCapacityService;
 use App\Services\ClinicService;
+use App\Services\TechnicianAvailabilityService;
 use Carbon\CarbonImmutable;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Gate;
@@ -20,6 +22,8 @@ class AppointmentService extends BaseService
     public function __construct(
         private readonly AppointmentRepository $appointments,
         private readonly ClinicService $clinics,
+        private readonly TechnicianAvailabilityService $technicians,
+        private readonly ClinicBookingCapacityService $capacity,
     ) {}
 
     /**
@@ -48,6 +52,7 @@ class AppointmentService extends BaseService
 
         if ($appointment !== null) {
             Gate::forUser($user)->authorize('view', $appointment);
+            app(AppointmentAttention::class)->attach(collect([$appointment]));
         }
 
         return $appointment;
@@ -58,7 +63,7 @@ class AppointmentService extends BaseService
     {
         Gate::forUser($user)->authorize('createWalkIn', [Appointment::class, (int) $data['branch_id']]);
 
-        return $this->appointments->transaction(function () use ($data): Appointment {
+        return $this->appointments->transaction(function () use ($user, $data): Appointment {
             $customer = isset($data['customer_id'])
                 ? $this->appointments->lockCustomerAccount((int) $data['customer_id'])
                 : null;
@@ -81,19 +86,6 @@ class AppointmentService extends BaseService
             }
 
             [$startsAt, $endsAt] = $this->resolveRequestedSlot($branchService, $data);
-            $blockingCount = $this->appointments->countBlockingAppointments(
-                $branchService->branch_id,
-                $branchService->service_id,
-                $startsAt,
-                $endsAt,
-            );
-
-            if ($blockingCount >= max(1, (int) $branchService->capacity)) {
-                throw ValidationException::withMessages([
-                    'start_time' => ['Khung giờ đã hết chỗ, vui lòng chọn khung giờ khác!'],
-                ]);
-            }
-
             if ($customer !== null
                 && $this->appointments->customerHasOverlap($customer->id, $startsAt, $endsAt)) {
                 throw ValidationException::withMessages([
@@ -102,14 +94,19 @@ class AppointmentService extends BaseService
             }
 
             $service = $branchService->service;
+            $context = $this->capacity->context($branchService->branch_id, $service->id, $startsAt, $endsAt, true, false);
+            $technician = $this->technicians->select($branchService->branch_id, $startsAt, $endsAt);
+            $context['appointments'] = $this->capacity->occupancy($branchService->branch_id, $startsAt, $endsAt, true);
+            $this->capacity->assertAvailable($context, max(1, (int) $branchService->capacity), $startsAt, $endsAt);
 
-            return $this->appointments->createAppointment([
+            $appointment = $this->appointments->createAppointment([
                 'appointment_number' => $this->appointmentNumber(),
                 'user_id' => $customer?->id,
                 'customer_name' => $customer?->name ?? $data['customer_name'] ?? null,
                 'customer_phone' => $customer?->phone ?? $data['customer_phone'] ?? null,
                 'branch_id' => $branchService->branch_id,
                 'service_id' => $branchService->service_id,
+                'technician_id' => $technician->id,
                 'status' => AppointmentStatus::Confirmed,
                 'service_name' => $service->name,
                 'service_price' => $service->price,
@@ -117,13 +114,27 @@ class AppointmentService extends BaseService
                 'starts_at' => $startsAt,
                 'ends_at' => $endsAt,
                 'customer_note' => $data['customer_note'] ?? null,
-            ]);
+            ], $user->id);
+            $this->capacity->capture($appointment, $context);
+
+            return $appointment;
         });
     }
 
     public function assignTechnician(User $user, int $appointmentId, int $technicianId): ?Appointment
     {
         return $this->appointments->transaction(function () use ($user, $appointmentId, $technicianId): ?Appointment {
+            $snapshot = $this->appointments->findForAdmin($appointmentId, $user->role, $user->branch_id);
+            if ($snapshot === null) {
+                return null;
+            }
+            Gate::forUser($user)->authorize('manage', $snapshot);
+            $this->appointments->lockAppointmentClinic($snapshot);
+            if (! in_array($snapshot->status, [AppointmentStatus::Pending, AppointmentStatus::Confirmed], true)) {
+                throw ValidationException::withMessages(['status' => ['Chỉ có thể phân công kỹ thuật viên cho lịch hẹn đang chờ hoặc đã xác nhận!']]);
+            }
+            // Lock technician before Appointment, matching allocation and schedule changes.
+            $technician = $this->technicians->select($snapshot->branch_id, $snapshot->starts_at, $snapshot->ends_at, $snapshot->id, $technicianId);
             $appointment = $this->appointments->lockForAdmin(
                 $appointmentId,
                 $user->role,
@@ -145,33 +156,11 @@ class AppointmentService extends BaseService
                 ]);
             }
 
-            $technician = $this->appointments->lockTechnicianForBranch(
-                $technicianId,
-                $appointment->branch_id,
-            );
-
-            if ($technician === null) {
-                throw ValidationException::withMessages([
-                    'technician_id' => ['Kỹ thuật viên không thuộc chi nhánh của lịch hẹn!'],
-                ]);
-            }
-
             if ($appointment->technician_id === $technician->id) {
                 return $this->appointments->loadDetails($appointment);
             }
 
-            if ($this->appointments->technicianHasOverlap(
-                $technician->id,
-                $appointment->starts_at,
-                $appointment->ends_at,
-                $appointment->id,
-            )) {
-                throw ValidationException::withMessages([
-                    'technician_id' => ['Kỹ thuật viên đã có lịch hẹn trùng với khung giờ này!'],
-                ]);
-            }
-
-            return $this->appointments->assignTechnician($appointment, $technician);
+            return $this->appointments->assignTechnician($appointment, $technician, $user->id);
         });
     }
 
@@ -214,6 +203,11 @@ class AppointmentService extends BaseService
     public function cancel(User $user, int $appointmentId, array $data): ?Appointment
     {
         return $this->appointments->transaction(function () use ($user, $appointmentId, $data): ?Appointment {
+            $snapshot = $this->appointments->findForAdmin($appointmentId, $user->role, $user->branch_id);
+            if ($snapshot === null) {
+                return null;
+            }
+            $this->appointments->lockAppointmentClinic($snapshot);
             $appointment = $this->appointments->lockForAdmin(
                 $appointmentId,
                 $user->role,
@@ -239,6 +233,7 @@ class AppointmentService extends BaseService
                 $appointment,
                 AppointmentStatus::Cancelled,
                 $data['staff_note'] ?? null,
+                $user->id,
             );
         });
     }
@@ -259,6 +254,15 @@ class AppointmentService extends BaseService
             $staffNote,
             $requiresTechnician,
         ): ?Appointment {
+            $lockedTechnician = null;
+            $snapshot = $this->appointments->findForAdmin($appointmentId, $user->role, $user->branch_id);
+            if ($snapshot === null) {
+                return null;
+            }
+            $this->appointments->lockAppointmentClinic($snapshot);
+            if ($requiresTechnician) {
+                $lockedTechnician = $snapshot->technician_id === null ? null : $this->appointments->lockTechnicianForBranch($snapshot->technician_id, $snapshot->branch_id);
+            }
             $appointment = $this->appointments->lockForAdmin(
                 $appointmentId,
                 $user->role,
@@ -278,21 +282,14 @@ class AppointmentService extends BaseService
             }
 
             if ($requiresTechnician) {
-                $technician = $appointment->technician_id === null
-                    ? null
-                    : $this->appointments->lockTechnicianForBranch(
-                        $appointment->technician_id,
-                        $appointment->branch_id,
-                    );
-
-                if ($technician === null) {
+                if ($lockedTechnician === null || $lockedTechnician->id !== $appointment->technician_id) {
                     throw ValidationException::withMessages([
                         'technician_id' => ['Vui lòng phân công kỹ thuật viên hợp lệ trước khi bắt đầu!'],
                     ]);
                 }
             }
 
-            return $this->appointments->updateStatus($appointment, $target, $staffNote);
+            return $this->appointments->updateStatus($appointment, $target, $staffNote, $user->id);
         });
     }
 
@@ -323,7 +320,7 @@ class AppointmentService extends BaseService
             ]);
         }
 
-        if (! $slot['available']) {
+        if (! $startsAt->greaterThan(CarbonImmutable::now(config('app.timezone')))) {
             throw ValidationException::withMessages([
                 'start_time' => ['Khung giờ không còn khả dụng!'],
             ]);
@@ -335,5 +332,29 @@ class AppointmentService extends BaseService
     private function appointmentNumber(): string
     {
         return 'APT-WI-'.now()->format('ymd').'-'.Str::upper(Str::random(8));
+    }
+
+    public function pendingCount(User $user): int
+    {
+        Gate::forUser($user)->authorize('viewAny', Appointment::class);
+
+        return $this->appointments->pendingCount($user);
+    }
+
+    public function availableTechnicians(User $user, int $id): ?array
+    {
+        $appointment = $this->detail($user, $id);
+        if ($appointment === null) {
+            return null;
+        }
+        if (! in_array($appointment->status, [AppointmentStatus::Pending, AppointmentStatus::Confirmed], true)) {
+            return [];
+        }
+        [$technicians, $busy] = $this->technicians->dailyContext($appointment->branch_id, $appointment->starts_at, $appointment->ends_at);
+        $busy = $busy->where('id', '!=', $id);
+
+        return $technicians->filter(fn ($technician) => $this->technicians->withinSchedule($technician, $appointment->starts_at, $appointment->ends_at)
+            && ! $busy->contains(fn ($row) => $row->technician_id === $technician->id))
+            ->map(fn ($technician) => ['id' => $technician->id, 'name' => $technician->name])->values()->all();
     }
 }

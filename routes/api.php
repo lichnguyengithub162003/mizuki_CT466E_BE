@@ -116,6 +116,10 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
 
         // Appointments
         Route::prefix('appointments')->name('appointments.')->middleware('role:customer')->group(function (): void {
+            Route::get('equipment-notifications', [\App\Http\Controllers\Api\V1\Customer\ClinicNotificationController::class, 'index'])
+                ->name('equipment-notifications.index');
+            Route::post('equipment-notifications/{id}/read', [\App\Http\Controllers\Api\V1\Customer\ClinicNotificationController::class, 'acknowledge'])
+                ->whereUuid('id')->name('equipment-notifications.read');
             Route::get('/', [AppointmentController::class, 'index'])->name('index');
             Route::post('/', [AppointmentController::class, 'store'])
                 ->middleware('throttle:appointments.create')
@@ -188,6 +192,55 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
 
     // Admin routes
     Route::prefix('admin')->name('admin.')->middleware(['auth:sanctum', 'staff-session-generation'])->group(function (): void {
+        Route::get('staff/{id}/working-hours', [\App\Http\Controllers\Api\V1\Admin\TechnicianWorkingHoursController::class, 'show'])
+            ->whereNumber('id')->middleware('role:branch_manager,super_admin')->name('staff.working-hours.show');
+        Route::post('staff/{id}/working-hours/impact-preview', [\App\Http\Controllers\Api\V1\Admin\TechnicianWorkingHoursController::class, 'preview'])
+            ->whereNumber('id')->middleware('role:branch_manager,super_admin')->name('staff.working-hours.preview');
+        Route::put('staff/{id}/working-hours', [\App\Http\Controllers\Api\V1\Admin\TechnicianWorkingHoursController::class, 'update'])
+            ->whereNumber('id')->middleware('role:branch_manager,super_admin')->name('staff.working-hours.update');
+        Route::prefix('equipment-units')->name('equipment-units.')->middleware('role:branch_manager,super_admin')->group(function (): void {
+            $controller = \App\Http\Controllers\Api\V1\Admin\EquipmentUnitController::class;
+            Route::get('/', [$controller, 'index'])->name('index');
+            Route::post('/', [$controller, 'store'])->name('store');
+            Route::get('{id}/reservations', [$controller, 'reservations'])->whereNumber('id')->name('reservations');
+            Route::get('{id}', [$controller, 'show'])->whereNumber('id')->name('show');
+            Route::patch('{id}', [$controller, 'update'])->whereNumber('id')->name('update');
+            Route::post('{id}/impact-preview', [$controller, 'preview'])->whereNumber('id')->name('impact-preview');
+            Route::post('{id}/transfer', [$controller, 'transfer'])->whereNumber('id')->name('transfer');
+            Route::post('{id}/status', [$controller, 'status'])->whereNumber('id')->name('status');
+            Route::post('{id}/maintenance', [$controller, 'schedule'])->whereNumber('id')->name('maintenance.store');
+            Route::post('{id}/maintenance/{eventId}/complete', [$controller, 'complete'])
+                ->whereNumber(['id', 'eventId'])->name('maintenance.complete');
+        });
+        Route::get('equipment-types', [\App\Http\Controllers\Api\V1\Admin\EquipmentController::class, 'index'])
+            ->middleware('role:branch_manager,super_admin')->name('equipment-types.index');
+        Route::get('equipment-types/trash', [\App\Http\Controllers\Api\V1\Admin\EquipmentController::class, 'trash'])->middleware('role:super_admin')->name('equipment-types.trash');
+        Route::delete('equipment-types/{id}', [\App\Http\Controllers\Api\V1\Admin\EquipmentController::class, 'archive'])->whereNumber('id')->middleware('role:super_admin')->name('equipment-types.archive');
+        Route::post('equipment-types/{id}/restore', [\App\Http\Controllers\Api\V1\Admin\EquipmentController::class, 'restore'])->whereNumber('id')->middleware('role:super_admin')->name('equipment-types.restore');
+        Route::get('equipment-types/{id}', [\App\Http\Controllers\Api\V1\Admin\EquipmentController::class, 'show'])
+            ->whereNumber('id')->middleware('role:branch_manager,super_admin')->name('equipment-types.show');
+        Route::post('equipment-types', [\App\Http\Controllers\Api\V1\Admin\EquipmentController::class, 'store'])
+            ->middleware('role:super_admin')->name('equipment-types.store');
+        Route::patch('equipment-types/{id}', [\App\Http\Controllers\Api\V1\Admin\EquipmentController::class, 'update'])
+            ->whereNumber('id')->middleware('role:super_admin')->name('equipment-types.update');
+        Route::get('branches/{id}/equipment-capacities', [\App\Http\Controllers\Api\V1\Admin\EquipmentController::class, 'capacities'])
+            ->whereNumber('id')->middleware('role:branch_manager,super_admin')->name('branches.equipment-capacities.index');
+        Route::put('branches/{id}/equipment-capacities', [\App\Http\Controllers\Api\V1\Admin\EquipmentController::class, 'updateCapacities'])
+            ->whereNumber('id')->middleware('role:branch_manager,super_admin')->name('branches.equipment-capacities.update');
+        Route::get('services', [\App\Http\Controllers\Api\V1\Admin\ServiceController::class, 'index'])
+            ->middleware('role:branch_manager,super_admin')->name('services.index');
+        Route::get('services/trash', [\App\Http\Controllers\Api\V1\Admin\ServiceController::class, 'trash'])
+            ->middleware('role:super_admin')->name('services.trash');
+        Route::delete('services/{id}', [\App\Http\Controllers\Api\V1\Admin\ServiceController::class, 'destroy'])
+            ->whereNumber('id')->middleware('role:super_admin')->name('services.destroy');
+        Route::post('services/{id}/restore', [\App\Http\Controllers\Api\V1\Admin\ServiceController::class, 'restore'])
+            ->whereNumber('id')->middleware('role:super_admin')->name('services.restore');
+        Route::get('services/{id}', [\App\Http\Controllers\Api\V1\Admin\ServiceController::class, 'show'])
+            ->whereNumber('id')->middleware('role:branch_manager,super_admin')->name('services.show');
+        Route::post('services', [\App\Http\Controllers\Api\V1\Admin\ServiceController::class, 'store'])
+            ->middleware('role:super_admin')->name('services.store');
+        Route::patch('services/{id}', [\App\Http\Controllers\Api\V1\Admin\ServiceController::class, 'update'])
+            ->whereNumber('id')->middleware('role:super_admin')->name('services.update');
         Route::post('media/images', [AdminMediaController::class, 'storeImage'])
             ->middleware('role:branch_manager,super_admin')
             ->name('media.images.store');
@@ -336,7 +389,13 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
             ->middleware('role:branch_manager,super_admin')
             ->group(function (): void {
                 Route::get('/', [AdminAppointmentController::class, 'index'])->name('index');
+                Route::get('calendar', [AdminAppointmentController::class, 'calendar'])->name('calendar');
+                Route::get('attention-count', [\App\Http\Controllers\Api\V1\Admin\ClinicIncidentController::class, 'attention'])->name('attention-count');
+                Route::get('pending-count', [AdminAppointmentController::class, 'pendingCount'])->name('pending-count');
+                Route::get('{id}/events', [AdminAppointmentController::class, 'events'])->whereNumber('id')->name('events');
+                Route::get('{id}/available-technicians', [AdminAppointmentController::class, 'availableTechnicians'])->whereNumber('id')->name('available-technicians');
                 Route::post('walk-in', [AdminAppointmentController::class, 'walkIn'])->name('walk-in');
+                Route::post('{id}/incidents/{incidentId}/resolve', [\App\Http\Controllers\Api\V1\Admin\ClinicIncidentController::class, 'resolve'])->whereNumber(['id', 'incidentId'])->name('incidents.resolve');
                 Route::post('{id}/confirm', [AdminAppointmentController::class, 'confirm'])->name('confirm');
                 Route::post('{id}/assign-technician', [AdminAppointmentController::class, 'assignTechnician'])->name('assign-technician');
                 Route::post('{id}/start', [AdminAppointmentController::class, 'start'])->name('start');

@@ -86,6 +86,11 @@ class AppointmentService extends BaseService
             $target,
             $staffNote,
         ): ?Appointment {
+            $snapshot = $this->appointments->findForTechnician($appointmentId, $user->id, $user->branch_id);
+            if ($snapshot === null) {
+                return null;
+            }
+            $this->appointments->lockAppointmentClinic($snapshot);
             $appointment = $this->appointments->lockForTechnician(
                 $appointmentId,
                 $user->id,
@@ -104,7 +109,7 @@ class AppointmentService extends BaseService
                 ]);
             }
 
-            return $this->appointments->updateStatus($appointment, $target, $staffNote);
+            return $this->appointments->updateStatus($appointment, $target, $staffNote, $user->id);
         });
     }
 }

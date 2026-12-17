@@ -3,14 +3,18 @@
 namespace App\Http\Controllers\Api\V1\Admin;
 
 use App\Http\Controllers\Api\V1\BaseController;
+use App\Http\Requests\Admin\AppointmentCalendarRequest;
 use App\Http\Requests\Admin\AssignTechnicianRequest;
 use App\Http\Requests\Admin\CreateWalkInAppointmentRequest;
 use App\Http\Requests\Admin\ListAppointmentsRequest;
 use App\Http\Requests\Admin\UpdateAppointmentStatusRequest;
+use App\Http\Resources\Admin\AppointmentEventResource;
 use App\Http\Resources\Admin\AppointmentResource;
+use App\Models\AppointmentEvent;
 use App\Services\Admin\AppointmentService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use OpenApi\Annotations as OA;
 
 class AppointmentController extends BaseController
@@ -45,6 +49,35 @@ class AppointmentController extends BaseController
         );
     }
 
+    public function calendar(AppointmentCalendarRequest $request): JsonResponse
+    {
+        $page = $this->appointments->paginate($request->user(), array_merge(['sort_by' => 'starts_at', 'sort_direction' => 'asc'], $request->validated()));
+
+        return $this->paginatedResponse($request, AppointmentResource::collection($page), $page, '', 200, ['timezone' => config('app.timezone')]);
+    }
+
+    public function pendingCount(Request $request): JsonResponse
+    {
+        return $this->successResponseRaw($request, ['pending' => $this->appointments->pendingCount($request->user())]);
+    }
+
+    public function availableTechnicians(Request $request, int $id): JsonResponse
+    {
+        $rows = $this->appointments->availableTechnicians($request->user(), $id);
+
+        return $rows === null ? $this->notFound() : $this->successResponseRaw($request, $rows);
+    }
+
+    public function events(ListAppointmentsRequest $request, int $id): JsonResponse
+    {
+        if ($this->appointments->detail($request->user(), $id) === null) {
+            return $this->notFound();
+        }
+        $page = AppointmentEvent::query()->where('appointment_id', $id)->with('actor')->orderByDesc('id')->paginate($request->validated('per_page') ?? 50);
+
+        return $this->paginatedResponse($request, AppointmentEventResource::collection($page), $page);
+    }
+
     /**
      * @OA\Get(path="/api/v1/admin/appointments/{id}", operationId="adminShowAppointment",
      * tags={"Admin Appointments"}, summary="Chi tiết lịch hẹn",
@@ -58,9 +91,17 @@ class AppointmentController extends BaseController
     {
         $appointment = $this->appointments->detail($request->user(), $id);
 
-        return $appointment === null
-            ? $this->notFound()
-            : $this->successResponse($request, new AppointmentResource($appointment), 'Lấy chi tiết lịch hẹn thành công!');
+        if ($appointment === null) {
+            return $this->notFound();
+        }
+        $incidents = DB::table('appointment_equipment_incidents as incident')
+            ->leftJoin('equipment_unit_events as event', 'event.id', '=', 'incident.equipment_unit_event_id')
+            ->leftJoin('notifications as notification', 'notification.id', '=', 'incident.notification_id')
+            ->where('incident.appointment_id', $id)->orderByDesc('incident.id')
+            ->get(['incident.id', 'incident.kind', DB::raw('COALESCE(incident.reason, event.reason) as reason'), 'incident.created_at', 'incident.resolved_at', 'incident.resolution_notes', 'incident.resolved_by', 'notification.read_at as acknowledged_at']);
+        $appointment->setAttribute('equipment_incidents', $incidents);
+
+        return $this->successResponse($request, new AppointmentResource($appointment), 'Lấy chi tiết lịch hẹn thành công!');
     }
 
     /**

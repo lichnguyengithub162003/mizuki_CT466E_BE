@@ -80,6 +80,11 @@ final class MediaKeyGenerator
         return $this->entityKey("public/categories/{$this->id($categoryId)}", $extension);
     }
 
+    public function equipmentType(int $id, string $extension): string
+    {
+        return $this->entityKey("public/equipment-types/{$this->id($id)}", $extension);
+    }
+
     public function service(int $serviceId, string $extension): string
     {
         return $this->entityKey("public/services/{$this->id($serviceId)}", $extension);

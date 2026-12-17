@@ -2,6 +2,7 @@
 
 use App\Enums\AppointmentStatus;
 use App\Enums\BranchType;
+use App\Enums\UserRole;
 use App\Models\Appointment;
 use App\Models\Branch;
 use App\Models\BranchBusinessHour;
@@ -53,6 +54,7 @@ beforeEach(function (): void {
     ]);
 
     $this->bookingDate = '2026-08-03';
+    User::factory()->count(2)->create(['role' => UserRole::Technician, 'branch_id' => $this->clinic->id]);
     $this->slotsUrl = "/api/v1/clinics/{$this->clinic->id}/services/{$this->service->id}/slots";
 });
 
